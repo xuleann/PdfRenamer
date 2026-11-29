@@ -119,7 +119,11 @@ class RenameEngine:
                 continue
             src, dst = Path(rec.src), Path(rec.dst)
             try:
-                if not src.exists():
+                # V1.7.7：源与目标同一路径（二次改名时复核值没变）→ 视为已完成，
+                # 不算「目标被占用」报错；避免用户重复点改名时看到假失败。
+                if src.resolve() == dst.resolve():
+                    rec.status, rec.reason = "unchanged", ""
+                elif not src.exists():
                     rec.status, rec.reason = "failed", "源文件已不存在"
                 elif dst.exists():
                     rec.status, rec.reason = "failed", "目标文件名已被占用"

@@ -470,6 +470,35 @@ def _crop_from_ocr_words(path, fields: list[str], *, dpi: int, max_side: int,
                 remaining = [f for f in remaining if f not in result]
     except Exception:
         pass
+    # V1.7.7：用工部门兜底——部门那行（「在XX部（室）XX岗位」）在部分扫描件里
+    # 被 OCR 检测**整行漏检**（郎小龙实测：词框从「1.乙方须服从…」直接跳到
+    # 「点工作。」，第 2 点完全没识别），靠词框锚点永远截不到。
+    # 这里复用专项识别 rapid_recover_department 的思路：从「第二条/工作岗位」
+    # 标题下方到「第三条」标题上方的固定区域裁切，即使 OCR 漏检也能截到手写区。
+    if "用工部门" not in result and "用工部门" in fields:
+        try:
+            for pi in range(sp, min(sp + 3, total)):
+                img, words = rapid_locate_words(path, dpi=300, max_side=2600,
+                                                page_index=pi)
+                if img is None or not words:
+                    continue
+                W, H = img.size
+                header_y = h2 = None
+                for t, b in words:
+                    flat = re.sub(r"\s+", "", str(t))
+                    if ("工作岗位" in flat or "第二条" in flat) and header_y is None:
+                        header_y = float(b[3])
+                    if "第三条" in flat and h2 is None:
+                        h2 = float(b[1])
+                if header_y is None or h2 is None or h2 <= header_y:
+                    continue
+                crop = img.crop((max(0, int(W * 0.10)), int(header_y + 4),
+                                 min(W, int(W * 0.96)), int(h2 - 2)))
+                if crop.width > 30 and crop.height > 8:
+                    result["用工部门"] = _compress_pil(crop, "用工部门")
+                    break
+        except Exception:
+            pass
     # V1.7.3：身份证号兜底——该行在部分扫描件里被 OCR 检测整行漏掉
     # （性别与现通讯地址之间直接跳过），用词框位置夹出这一行。
     if "身份证号" not in result and "身份证号" in fields:

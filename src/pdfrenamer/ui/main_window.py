@@ -882,7 +882,9 @@ class MainWindow:
     def _execute_worker(self, directory, results, snap, rid):
         """V1.6.0：按人工复核后的 Excel 值改名（不再截图、不再重写整表）。"""
         try:
-            from ..excel import read_reviewed_values, update_excel_after_rename
+            from ..excel import (read_reviewed_values, update_excel_after_rename,
+                                 read_current_filenames, write_final_excel,
+                                 FINAL_FILE_NAME)
 
             # 1) 读回人工复核值，覆盖识别结果（只覆盖表中非空的字段）
             mc = snap["mode_cfg"]
@@ -940,6 +942,26 @@ class MainWindow:
                                    sequence_start=snap.get("sequence_counter", 1))
             records = renamer.plan(results, directory)
 
+            # V1.7.7：二次改名修正——第一次改名后磁盘文件已是新名，而 results.path
+            # 仍是旧路径，直接执行会「源文件已不存在」报错、名字不变。
+            # 用复核表「原文件名 → 新文件名（当前磁盘名）」映射，对已不存在的
+            # src 重新定位到当前实际文件。
+            try:
+                cur_names = read_current_filenames(xlsx, mc["sheet"])
+                relocated = 0
+                for rec in records:
+                    src_now = Path(rec.src)
+                    if src_now.exists() or str(rec.original) not in cur_names:
+                        continue
+                    candidate = Path(directory) / cur_names[str(rec.original)]
+                    if candidate.exists():
+                        rec.src = str(candidate)
+                        relocated += 1
+                if relocated:
+                    self.q.put(("log", f"已按复核表重新定位 {relocated} 个已改名文件，继续改名"))
+            except Exception:
+                pass
+
             # 3) 改名前写还原日志 → 执行改名 → 更新日志状态
             undo = UndoManager()
             undo.save_plan(directory, snap["mode"], records, rid)
@@ -957,12 +979,24 @@ class MainWindow:
             except Exception:
                 pass   # 改名已完成，Excel 列更新失败不影响改名结果
 
+            # V1.7.6：改名成功后额外输出一张「最终表」（纯文字、无图片、各标签一列）
+            final_path = None
+            try:
+                final_path = write_final_excel(
+                    directory, results, records,
+                    sheet_name=mc["sheet"], mode_label=mc["label"],
+                    field_names=names, missing_value=snap["missing_value"])
+            except Exception:
+                pass   # 最终表是交付附加物，失败不影响改名与复核表
+
             done = sum(1 for x in records if x.status == "done")
             failed = sum(1 for x in records if x.status == "failed")
             skipped = sum(1 for x in records if x.status == "skipped")
+            tail = (f"；最终表：{final_path}" if final_path
+                    else f"；最终表生成失败（可重跑改名或反馈）")
             self.q.put(("done",
                         f"完成：改名 {done} 个，跳过 {skipped} 个，失败 {failed} 个；"
-                        f"复核表已更新新文件名：{xlsx}"))
+                        f"复核表已更新新文件名：{xlsx}{tail}"))
         except Exception:
             self.q.put(("error", traceback.format_exc()))
 

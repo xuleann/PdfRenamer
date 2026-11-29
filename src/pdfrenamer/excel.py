@@ -238,6 +238,11 @@ class ExcelWriter:
                         # 表头确实不兼容 → 备份后重建（历史留档）
                         self.backup_path = _backup(self.path)
                         self._new_workbook()
+                    # V1.7.7：把已有工作簿里的历史图片「收养」为 pending，
+                    # 这样 _rebuild_images 每次 save 前连同历史图一起用路径重建，
+                    # 不会因清空 ws._images 只留本轮图而把历史图片全丢掉。
+                    if self.ws is ws:
+                        self._adopt_existing_images()
                 else:
                     ws = self.wb.create_sheet(self.sheet_name)
                     ws.append(self.header)
@@ -264,11 +269,47 @@ class ExcelWriter:
         except Exception:
             pass
 
+    def _adopt_existing_images(self) -> None:
+        """V1.7.7：把已有 Excel 里的历史图片导出到临时文件，纳入 pending。
+
+        _rebuild_images 保存前会清空 ws._images 只用 pending 重建，
+        若历史图片不在 pending 里就会全部丢失（追加第二批时实测）。
+        这里在 prepare 加载旧表后就把历史图片字节落盘并登记锚点，
+        使历史图与本轮新图一并用路径重建，句柄稳定且永不丢失。
+        """
+        import tempfile
+        if self.ws is None or not getattr(self.ws, "_images", None):
+            return
+        try:
+            if not hasattr(self, "_image_dir"):
+                self._image_dir = tempfile.mkdtemp(prefix="pdfrenamer_imgs_")
+                self._image_seq = 0
+            if not hasattr(self, "_pending_images"):
+                self._pending_images = []
+            for img in list(self.ws._images):
+                try:
+                    data = img._data()      # 图片原始字节
+                    anchor = img.anchor
+                    frm = getattr(anchor, "_from", None)
+                    if frm is None:
+                        continue
+                    a = f"{get_column_letter(frm.col + 1)}{frm.row + 1}"
+                    self._image_seq += 1
+                    p = Path(self._image_dir) / f"existing_{self._image_seq}.png"
+                    p.write_bytes(data)
+                    self._pending_images.append((str(p), a))
+                except Exception:
+                    continue
+        except Exception:
+            pass
+
     def _rebuild_images(self) -> None:
         """逐行 save 会让 openpyxl 复用已关闭的 PIL 图片句柄。
 
         保存前丢掉 worksheet 里的 Image 对象，用原始文件路径重新创建——
         文件内容仍在磁盘（finish 时才清理），因此不会丢失图片。
+        历史图片已在 prepare 阶段由 _adopt_existing_images 纳入 pending，
+        连同本轮新图一起重建（V1.7.7 修复历史图丢失）。
         """
         pending = getattr(self, "_pending_images", None)
         if not pending or self.ws is None:
@@ -467,7 +508,14 @@ def has_recoverable_rows(directory: str | Path) -> bool:
 
 def _recover_field_images(directory: Path, row: dict, image_fields: list[str],
                           missing_value: str) -> dict[str, bytes]:
-    """恢复时重截该行的手写原图（日志不存图片字节，只能按命名回找 PDF 重截）。"""
+    """恢复时重截该行的手写原图（日志不存图片字节，只能按命名回找 PDF 重截）。
+
+    V1.7.7 修复「恢复后图片大量缺失」：
+      旧逻辑只给「值可疑/缺失」的字段截图，而正常扫描是六字段全部截图——
+      导致值正常的字段在恢复后没有图片。这里改为**全部字段都截**，
+      并按正常扫描同样的规则传 field_pages / start_page（乙方=合同正文首页、
+      签订日期=末页、部门/日期=正文前两页），保证截图位置一致。
+    """
     cands = []
     for key in ("新文件名", "原文件名"):
         name = str(row.get(key, "") or "").strip()
@@ -478,17 +526,36 @@ def _recover_field_images(directory: Path, row: dict, image_fields: list[str],
         return {}
     try:
         from .extractor.field_crop import FIELD_ANCHORS, crop_field_images
-        from .rules import suspect_field_value
-        targets = []
-        for nm in image_fields:
-            if nm not in FIELD_ANCHORS:
-                continue
-            val = str(row.get(result_col_name(nm), row.get(nm, "")) or "")
-            if not val or val == missing_value or suspect_field_value(nm, val):
-                targets.append(nm)
+        from .extractor.ocr_rapid import find_contract_start_page, rapid_available
+
+        # 与正常扫描一致：六字段全部截图（只排除不在 FIELD_ANCHORS 里的）
+        targets = [nm for nm in image_fields if nm in FIELD_ANCHORS]
         if not targets:
             return {}
-        return crop_field_images(path, targets)
+
+        # 定位合同正文首页，跳过前置审批表/考核登记表页
+        sp = 0
+        try:
+            if rapid_available():
+                sp = find_contract_start_page(path)
+        except Exception:
+            sp = 0
+
+        # 与 main_window._capture_one 完全一致的页限定
+        page_map: dict[str, list[int]] = {}
+        if "乙方" in targets:
+            page_map["乙方"] = [sp]
+        if "签订日期" in targets:
+            page_map["签订日期"] = [-1]
+        if "开始日期" in targets:
+            page_map["开始日期"] = [sp, sp + 1]
+        if "结束日期" in targets:
+            page_map["结束日期"] = [sp, sp + 1]
+        if "用工部门" in targets:
+            page_map["用工部门"] = [sp, sp + 1]
+
+        return crop_field_images(path, targets,
+                                 field_pages=page_map or None, start_page=sp)
     except Exception:
         return {}
 
@@ -629,6 +696,42 @@ def read_reviewed_values(path: str | Path, sheet_name: str,
             pass
 
 
+def read_current_filenames(path: str | Path, sheet_name: str) -> dict[str, str]:
+    """读复核表「原文件名 → 新文件名」映射（新文件名=上次改名后磁盘上的当前名）。
+
+    V1.7.7：用于二次改名时重新定位源文件——第一次改名后磁盘文件已是新名，
+    而 results 里的 path 仍是旧路径，直接用会「源文件已不存在」而改名失败。
+    """
+    from openpyxl import load_workbook
+    p = Path(path)
+    if not p.exists():
+        return {}
+    try:
+        wb = load_workbook(p, read_only=True, data_only=True)
+        try:
+            if sheet_name not in wb.sheetnames:
+                return {}
+            ws = wb[sheet_name]
+            rows = ws.iter_rows(values_only=False)
+            header = [_cell_text(c) for c in next(rows)]
+            oi = header.index("原文件名") if "原文件名" in header else None
+            ni = header.index("新文件名") if "新文件名" in header else None
+            if oi is None or ni is None:
+                return {}
+            out: dict[str, str] = {}
+            for row in rows:
+                if max(oi, ni) >= len(row):
+                    continue
+                old, new = _cell_text(row[oi]), _cell_text(row[ni])
+                if old and new and new != "（未改名）":
+                    out[old] = new
+            return out
+        finally:
+            wb.close()
+    except Exception:
+        return {}
+
+
 def update_excel_after_rename(path: str | Path, sheet_name: str,
                               new_names: dict[str, str]) -> int:
     """改名完成后，按「原文件名」匹配把最终新文件名写回 Excel。
@@ -669,3 +772,167 @@ def update_excel_after_rename(path: str | Path, sheet_name: str,
             wb.close()
         except Exception:
             pass
+
+
+# V1.7.6：改名成功后额外输出一张「最终表」——每个标签只有一列（人工复核后的
+# 最终文字值），不含任何图片。与扫描阶段的复核表（字段两列：复核值 + 原图）区分：
+# 复核表 = 信息汇总.xlsx（出表时给人对照截图复核），
+# 最终表 = 信息汇总_最终.xlsx（改名完成后交付，纯文字、可直接用于台账）。
+FINAL_FILE_NAME = "信息汇总_最终.xlsx"
+# V1.7.7：最终表删掉「模式 / 原文件名 / 提取状态 / 缺失字段 / 备注」，
+# 只留「新文件名 + 各字段（各一列）+ 处理时间 + PDF 类型」。
+FINAL_HEADER_TAIL = ["处理时间", "PDF 类型"]
+_FINAL_TAIL_SET = set(FINAL_HEADER_TAIL)
+# 表头配色：末两列（处理时间/PDF 类型）保持蓝灰，其余（新文件名+字段列）用绿色区分
+_FINAL_HEAD_FILL = "E2EFDA"      # 浅绿：数据/标签列
+_FINAL_TAIL_FILL = "D9E2F3"      # 蓝灰：末两列
+_FINAL_COL_WIDTH = {
+    "新文件名": 42, "身份证号": 22, "开始日期": 14, "结束日期": 14,
+    "签订日期": 14, "用工部门": 14, "乙方": 12, "合同类型": 14,
+    "处理时间": 20, "PDF 类型": 12,
+}
+
+
+def _final_style(ws, header: list[str]) -> None:
+    """统一设置 final 表头配色、列宽、行高（让所有信息都能显示出来）。"""
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+    for c in ws[1]:
+        name = _cell_text(c)
+        c.font = Font(bold=True)
+        c.fill = PatternFill("solid", fgColor=(
+            _FINAL_TAIL_FILL if name in _FINAL_TAIL_SET else _FINAL_HEAD_FILL))
+        c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    ws.row_dimensions[1].height = 24
+    ws.freeze_panes = "A2"
+    for i, name in enumerate(header, 1):
+        ws.column_dimensions[get_column_letter(i)].width = _FINAL_COL_WIDTH.get(
+            name, max(14, min(28, len(name) * 2 + 10)))
+    # 数据行：允许换行，给足行高显示完整内容
+    for r in range(2, ws.max_row + 1):
+        ws.row_dimensions[r].height = 22
+        for c in ws[r]:
+            c.alignment = Alignment(vertical="center", wrap_text=True)
+
+
+def write_final_excel(directory: str | Path, results: list, records: list,
+                      *, sheet_name: str, mode_label: str,
+                      field_names: list[str], missing_value: str = "未知") -> Path | None:
+    """改名完成后写出/刷新最终纯文字表，返回路径；失败返回 None。
+
+    表结构：新文件名 + 各字段（各一列）+ 处理时间 + PDF 类型；
+    无图片、无「模式/原文件名/提取状态/缺失字段/备注」。
+
+    **权威数据源 = 复核表《信息汇总.xlsx》**（V1.7.7 修复）：
+    复核表保存了所有批次的行、用户改过的复核值、改名后写回的新文件名。
+    每次改名后都从复核表**全量重读**生成 final，因此用户在前面批次复核表里
+    改过的值，会在后续任一批改名时同步进 final（旧实现只取本批 results、
+    历史行读旧 final 文件，导致前面改的值永远不更新）。
+
+    - 以「新文件名」为唯一键去重，始终只有一份 final 表。
+    - 复核表读不出来时兜底用本批 results/records + 已有 final。
+    绝不影响改名主流程——异常一律吞掉返回 None，由调用方记日志。
+    """
+    from openpyxl import Workbook, load_workbook
+    from datetime import datetime
+    try:
+        d = Path(directory)
+        d.mkdir(parents=True, exist_ok=True)
+        header = ["新文件名"] + list(field_names) + FINAL_HEADER_TAIL
+        out = d / FINAL_FILE_NAME
+        review = d / FILE_NAME     # 权威源：信息汇总.xlsx
+
+        # 1) 以复核表为权威源，全量读取所有行（含用户改过的值与写回的新文件名）
+        merged: dict[str, list] = {}
+        review_ok = False
+        if review.exists():
+            try:
+                wb = load_workbook(review, read_only=True, data_only=True)
+                ws = wb[sheet_name] if sheet_name in wb.sheetnames else wb.active
+                rows_iter = ws.iter_rows(values_only=False)
+                rh = [_cell_text(c) for c in next(rows_iter)]
+                idx = {h: i for i, h in enumerate(rh)}
+                ni = idx.get("新文件名")
+                ti = idx.get("处理时间")
+                pi = idx.get("PDF 类型")
+                fi = {}
+                for f in field_names:
+                    h = result_col_name(f) if result_col_name(f) in idx else f
+                    if h in idx:
+                        fi[f] = idx[h]
+                if ni is not None:
+                    review_ok = True
+                    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    for row in rows_iter:
+                        def get(i, default=""):
+                            return _cell_text(row[i]) if i is not None and i < len(row) else default
+                        new_name = get(ni)
+                        if not new_name or new_name == "（未改名）":
+                            continue
+                        vals = [get(fi[f], missing_value) for f in field_names]
+                        merged[new_name] = [
+                            new_name, *vals,
+                            get(ti, now) or now, get(pi, mode_label) or mode_label,
+                        ]
+                wb.close()
+            except Exception:
+                review_ok = False
+
+        # 2) 兜底：复核表不可用 → 本批 results/records + 已有 final 迁移
+        if not review_ok:
+            rec_by_original: dict[str, object] = {}
+            for rec in records or ():
+                rec_by_original[str(getattr(rec, "original", ""))] = rec
+            fallback_rows: list[list] = []
+            for r in results or ():
+                rec = rec_by_original.get(str(getattr(r, "original_name", "")), None)
+                status = str(getattr(rec, "status", "")) if rec else ""
+                if status in ("planned", "done", "unchanged"):
+                    new_name = str(getattr(rec, "new_name", "")) or r.original_name
+                elif status == "skipped":
+                    new_name = "（未改名）"
+                else:
+                    new_name = r.original_name
+                row = [new_name]
+                for fname in field_names:
+                    fr = r.fields.get(fname)
+                    row.append(fr.value if fr is not None and not fr.is_missing else missing_value)
+                row.append(datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+                row.append(mode_label)
+                fallback_rows.append(row)
+            existing_rows: list[list] = []
+            if out.exists():
+                try:
+                    wb = load_workbook(out)
+                    ws = wb[sheet_name] if sheet_name in wb.sheetnames else wb.active
+                    old_header = [_cell_text(c) for c in ws[1]]
+                    idx = {h: i for i, h in enumerate(old_header)}
+                    for i in range(2, ws.max_row + 1):
+                        old = [_cell_text(ws.cell(row=i, column=j)) for j in range(1, len(old_header) + 1)]
+                        def take(key, default=""):
+                            k = idx.get(key)
+                            return old[k] if k is not None and k < len(old) else default
+                        existing_rows.append([
+                            take("新文件名"), *[take(f) for f in field_names],
+                            take("处理时间"), take("PDF 类型", mode_label),
+                        ])
+                    wb.close()
+                except Exception:
+                    existing_rows = []
+            for row in existing_rows + fallback_rows:
+                key = row[0] or "__blank__"
+                merged[key] = row
+
+        # 3) 写出（覆盖同一文件，始终只有一份 final，新文件名唯一）
+        wb = Workbook()
+        ws = wb.active
+        ws.title = sheet_name
+        ws.append(header)
+        for row in merged.values():
+            ws.append(row)
+        _final_style(ws, header)
+        wb.save(out)
+        wb.close()
+        return out
+    except Exception:
+        return None
