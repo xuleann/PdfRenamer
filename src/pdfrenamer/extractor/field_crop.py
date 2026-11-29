@@ -239,8 +239,13 @@ def _compress_pil(img, field_name: str = "") -> bytes:
     return data
 
 
-def _crop_fields_on_words(img, words, fields: list[str]) -> dict[str, bytes]:
-    """在一页的 OCR 词框里为各字段定位并裁剪，返回 {字段名: 图片字节}。"""
+def _crop_fields_on_words(img, words, fields: list[str], render=None) -> dict[str, bytes]:
+    """在一页的 OCR 词框里为各字段定位并裁剪，返回 {字段名: 图片字节}。
+
+    V1.7.8：render 可注入「像素矩形 → 图片字节」的渲染器。
+    默认从传入的页图上裁剪；截图加速路径传入 PDF 渲染器，
+    用同一份词框定位、按更高 dpi 从 PDF 出图（定位不重跑 OCR，清晰度不降）。
+    """
 
     def _norm(t: str) -> str:
         return re.sub(r"\s+", "", t)
@@ -253,6 +258,9 @@ def _crop_fields_on_words(img, words, fields: list[str]) -> dict[str, bytes]:
 
     result: dict[str, bytes] = {}
     W, H = img.size
+    if render is None:
+        def render(rect, fi):
+            return _compress_pil(img.crop(rect), fi)
 
     # V1.6.5：识别「合同制用工计划申报审批表」这类横放汇总表页——
     # 它上面也有「身份证号」「部（室）名称」表头，锚点会先命中这页，
@@ -299,7 +307,7 @@ def _crop_fields_on_words(img, words, fields: list[str]) -> dict[str, bytes]:
                 lh = max(18.0, by1 - by0)
                 py0 = max(0, int(by0 - lh * 0.25)); py1 = min(H, int(by1 + lh * 0.35))
                 if px1 - px0 >= 20 and py1 - py0 >= 10:
-                    data = _compress_pil(img.crop((px0, py0, px1, py1)), fi)
+                    data = render((px0, py0, px1, py1), fi)
                     if data:
                         result[fi] = data
                 continue
@@ -330,7 +338,7 @@ def _crop_fields_on_words(img, words, fields: list[str]) -> dict[str, bytes]:
                 py1 = min(H, int(by1 + line_h * 0.35))
                 if px1 - px0 < 20 or py1 - py0 < 10:
                     continue
-                data = _compress_pil(img.crop((px0, py0, px1, py1)), fi)
+                data = render((px0, py0, px1, py1), fi)
                 if data:
                     # 开始/结束共用同一整行（红框就是整行含两个日期）
                     result[fi] = data
@@ -389,12 +397,170 @@ def _crop_fields_on_words(img, words, fields: list[str]) -> dict[str, bytes]:
         cy1 = min(H, int(y1 + line_h * 0.9))
         if cx1 - cx0 < 20 or cy1 - cy0 < 10:
             continue
-        region = img.crop((cx0, cy0, cx1, cy1))
-        data = _compress_pil(region, fi)
+        data = render((cx0, cy0, cx1, cy1), fi)
         if data:
             result[fi] = data
     return result
 
+
+
+
+
+def _id_region_rect(img, words) -> tuple | None:
+    """身份证号整行漏检时，用「性别」与「现通讯地址」两框的竖向夹缝定位该行。"""
+    try:
+        sex = [b for t, b in words if "性别" in str(t)]
+        addr = [b for t, b in words if "现通讯地址" in str(t) or "通讯地址" in str(t)]
+        if not sex or not addr:
+            return None
+        y0 = min(float(b[3]) for b in sex)
+        y1 = min(float(b[1]) for b in addr)
+        if y1 <= y0 or y1 - y0 > (img.size[1] * 0.25):
+            return None
+        x0 = min(float(b[0]) for b in sex)
+        rect = (max(0, int(x0 - 8)), int(y0),
+                min(img.size[0], int(img.size[0] * 0.78)), int(y1))
+        if rect[2] - rect[0] > 20 and rect[3] - rect[1] > 8:
+            return rect
+    except Exception:
+        pass
+    return None
+
+def _render_pdf_crop(path, page_index: int, rect, fi: str,
+                     img_w: int, img_h: int) -> bytes:
+    """把「200dpi 页图上的像素矩形」换算成 PDF 点坐标，按高 dpi 重新渲染出图。
+
+    这样定位可以用便宜的缓存词框，出图仍然清晰（≈300dpi，用工部门 4x），
+    两者兼得，且不改变裁剪到的物理区域。
+    """
+    try:
+        import pymupdf
+        with pymupdf.open(str(Path(path))) as doc:
+            page = doc.load_page(page_index)
+            pw = page.rect.width / float(img_w or 1)
+            ph = page.rect.height / float(img_h or 1)
+            x0, y0, x1, y1 = rect
+            clip = pymupdf.Rect(x0 * pw, y0 * ph, x1 * pw, y1 * ph) & page.rect
+            if clip.is_empty or clip.width < 2 or clip.height < 2:
+                return b""
+            zoom = 4.0 if fi in _HQ_FIELDS else 300.0 / 72.0
+            pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), clip=clip,
+                                  alpha=False, colorspace=pymupdf.csRGB)
+            return _compress(pix, fi)
+    except Exception:
+        return b""
+
+
+def _dept_region_rect(img, words) -> tuple | None:
+    """「第二条 工作岗位」标题下方到「第三条」上方的固定区域（部门手写区）。
+
+    部分扫描件该行被 OCR 整行漏检，靠锚点永远找不到，只能按章节位置裁。
+    """
+    try:
+        W, H = img.size
+        header_y = h2 = None
+        for t, b in words:
+            flat = re.sub(r"\s+", "", str(t))
+            if ("工作岗位" in flat or "第二条" in flat) and header_y is None:
+                header_y = float(b[3])
+            if "第三条" in flat and h2 is None:
+                h2 = float(b[1])
+        if header_y is None or h2 is None or h2 <= header_y:
+            return None
+        rect = (max(0, int(W * 0.10)), int(header_y + 4),
+                min(W, int(W * 0.96)), int(h2 - 2))
+        if rect[2] - rect[0] > 30 and rect[3] - rect[1] > 8:
+            return rect
+    except Exception:
+        pass
+    return None
+
+def _crop_from_cached_words(path, fields: list[str], *, pages: list[int],
+                            total: int,
+                            field_pages: dict[str, list[int]] | None = None
+                            ) -> dict[str, bytes]:
+    """V1.7.8：用「提取阶段已缓存」的 200dpi 页词框定位，再从 PDF 按 300dpi 出图。
+
+    为什么这样加不降精度：
+    - 词框来自提取阶段同一份页图（参数 200dpi/2400），与逐字段重新 OCR 得到的
+      锚点位置只在像素级抖动，裁剪框本来就带 8~14px 外扩余量；
+    - 出图不是裁 200dpi 原图，而是按裁出的物理区域从 PDF 重新渲染 4.17x
+      （≈300dpi，用工部门 4x），清晰度与原来 300dpi 全页 OCR 后裁剪相同或更高。
+    每页省掉一次整页 OCR（约 4~15s/页），是截图阶段最大的耗时来源。
+
+    页约束必须与旧逻辑一致：乙方只认正文首页、签订日期只认末页，
+    否则封面「制表日期 2022年1月」会被当成签订日期截下来（张冉样本实测）。
+    """
+    res: dict[str, bytes] = {}
+    if not fields:
+        return res
+    try:
+        from .ocr_rapid import peek_page_cache
+    except Exception:
+        return res
+    field_pages = field_pages or {}
+    remaining = list(fields)
+
+    def _peek(pi: int):
+        for _d, _s in ((200, 2400), (200, 2000), (200, 2600)):
+            got = peek_page_cache(path, pi, _d, _s)
+            if got and got[1]:
+                return got
+        return None
+
+    def _shot(pi: int, flist: list[str]) -> dict[str, bytes]:
+        got = _peek(pi)
+        if not got:
+            return {}
+        img, words = got
+        w, h = img.width, img.height
+
+        def render(rect, fi, _pi=pi, _w=w, _h=h):
+            return _render_pdf_crop(path, _pi, rect, fi, _w, _h)
+
+        out = dict(_crop_fields_on_words(img, words, flist, render=render))
+        # 用工部门整行被 OCR 漏检时，锚点找不到——按章节固定区域出图（零 OCR）
+        if "用工部门" in flist and "用工部门" not in out and pi in (0, 1, 2):
+            rect = _dept_region_rect(img, words)
+            if rect:
+                data = render(rect, "用工部门")
+                if data:
+                    out["用工部门"] = data
+        # 身份证号整行漏检时，用「性别/现通讯地址」夹缝出图（零 OCR）
+        if "身份证号" in flist and "身份证号" not in out:
+            rect = _id_region_rect(img, words)
+            if rect:
+                data = render(rect, "身份证号")
+                if data:
+                    out["身份证号"] = data
+        return out
+
+    try:
+        # ① 有指定页的字段（乙方=正文首页、签订日期=末页…）先在自己的页上找
+        for fi in [f for f in fields if f in field_pages]:
+            for raw_pi in field_pages[fi]:
+                pi = total - 1 if raw_pi == -1 else raw_pi
+                if not (0 <= pi < total):
+                    continue
+                hit = _shot(pi, [fi])
+                if fi in hit:
+                    res[fi] = hit[fi]
+                    if fi in remaining:
+                        remaining.remove(fi)
+                    break
+        # ② 其余字段按页序找，命中即止
+        for pi in pages:
+            if not remaining:
+                break
+            if pi not in (0, 1, 2) and all(f == "用工部门" for f in remaining):
+                continue
+            hit = _shot(pi, remaining)
+            if hit:
+                res.update(hit)
+                remaining = [f for f in remaining if f not in res]
+    except Exception:
+        return res
+    return res
 
 def _crop_from_ocr_words(path, fields: list[str], *, dpi: int, max_side: int,
                          field_pages: dict[str, list[int]] | None = None,
@@ -424,9 +590,25 @@ def _crop_from_ocr_words(path, fields: list[str], *, dpi: int, max_side: int,
             pages.append(total - 1)
 
         remaining = list(fields)
-        # V1.5.0：含用工部门时用更高 dpi 渲染，给 hq 压缩留足原始像素
-        ocr_dpi = max(dpi, 300) if any(f in _HQ_FIELDS for f in remaining) else dpi
-        ocr_side = max(max_side, 2600) if any(f in _HQ_FIELDS for f in remaining) else max_side
+        # V1.7.8：先走「复用缓存词框 + PDF 高分辨率出图」的快速通路，
+        # 命中就完全不重跑整页 OCR；未命中的字段再走下面的原逻辑兜底。
+        try:
+            fast = _crop_from_cached_words(path, remaining, pages=pages, total=total,
+                                           field_pages=field_pages)
+            if fast:
+                result.update(fast)
+                remaining = [f for f in remaining if f not in result]
+        except Exception:
+            pass
+        # V1.7.8：定位统一先试 200/2400（与提取阶段同参数，命中页缓存=零 OCR），
+        # 出图仍由 _render_pdf_crop 按高 dpi 渲染，清晰度不受定位 dpi 影响。
+        # 只有定位失败才依次试 300、150（保留历史经验：个别页 150dpi 才认得出）。
+        prefer = 300 if any(f in _HQ_FIELDS for f in remaining) else int(dpi or 200)
+        _tries: list[int] = []
+        for _d in (200, prefer, 300, 150):
+            if _d and _d not in _tries:
+                _tries.append(_d)
+        ocr_side = 2400
         # V1.4.9：有页限制的字段（乙方=首页）单独先处理，避免被公共页序跳过
         limited = [f for f in remaining if f in field_pages]
         for fi in limited:
@@ -437,12 +619,15 @@ def _crop_from_ocr_words(path, fields: list[str], *, dpi: int, max_side: int,
                 # V1.7.3：多 dpi 重试——同一页在 300dpi 认不出、150dpi 能认出
                 # （实测张冉合同身份证号）。逐个 dpi 试，找到就停。
                 found = {}
-                for _dpi in (ocr_dpi, 200, 150):
+                for _dpi in _tries:
                     img, words = rapid_locate_words(path, dpi=_dpi, max_side=ocr_side,
                                                     page_index=pi)
                     if img is None or not words:
                         continue
-                    found = _crop_fields_on_words(img, words, [fi])
+                    found = _crop_fields_on_words(
+                        img, words, [fi],
+                        render=lambda rect, f, _pi=pi, _w=img.width, _h=img.height:
+                        _render_pdf_crop(path, _pi, rect, f, _w, _h))
                     if fi in found:
                         break
                 if fi in found:
@@ -457,12 +642,15 @@ def _crop_from_ocr_words(path, fields: list[str], *, dpi: int, max_side: int,
             if pi not in (0, 1, 2) and all(f == "用工部门" for f in remaining):
                 continue
             found = {}
-            for _dpi in (ocr_dpi, 200, 150):
+            for _dpi in _tries:
                 img, words = rapid_locate_words(path, dpi=_dpi, max_side=ocr_side,
                                                 page_index=pi)
                 if img is None or not words:
                     continue
-                found = _crop_fields_on_words(img, words, remaining)
+                found = _crop_fields_on_words(
+                    img, words, remaining,
+                    render=lambda rect, f, _pi=pi, _w=img.width, _h=img.height:
+                    _render_pdf_crop(path, _pi, rect, f, _w, _h))
                 if found:
                     break
             if found:

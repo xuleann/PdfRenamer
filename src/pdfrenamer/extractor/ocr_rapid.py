@@ -40,6 +40,18 @@ def _page_cache_key(path, page_index: int, dpi: int = 0, max_side: int = 0
     return (str(Path(path).resolve()), int(page_index), int(dpi), int(max_side))
 
 
+def peek_page_cache(path, page_index: int, dpi: int = 0, max_side: int = 0):
+    """只读页缓存，不触发渲染/OCR。命中返回 (img, words)，否则 None。
+
+    V1.7.8：截图阶段复用它——提取时已经整页 OCR 过，词框就在内存里，
+    没必要为了定位标签再识别一遍整页。
+    """
+    try:
+        return _page_cache_get(path, page_index, dpi, max_side)
+    except Exception:
+        return None
+
+
 def _page_cache_get(path, page_index: int, dpi: int = 0, max_side: int = 0):
     return _PAGE_CACHE.get(_page_cache_key(path, page_index, dpi, max_side))
 
@@ -672,6 +684,25 @@ _NAME_BAD_WORDS = ("本人", "接受", "履行", "合同", "签字", "盖章", "
                    "点明", "须依", "依照", "办理", "执行", "完成", "服从")
 
 
+def _locate_or_reuse(path, *, page_index: int, dpi: int, max_side: int):
+    """取一页的 (页图, 词框) 用于定位：优先复用提取阶段缓存，未命中才真识别。
+
+    V1.7.9：这些专项函数此前为了「找到一行字」把整页重新 OCR 一遍
+    （4~15s/页），而提取阶段已按同一参数识别过同一页，词框就在页缓存里。
+
+    这里先读缓存（0 成本），缓存缺失才回落到 rapid_locate_words。
+    因此：
+    - 不改变任何识别精度（词框与整页识别结果完全同源）；
+    - 不依赖固定坐标：锚点仍由本页实际词框决定，版面换了只是锚点位置不同，
+      「第二条第二点」「合同期限下方」「签章页最靠下日期」这些相对规则照样成立。
+    """
+    got = peek_page_cache(path, page_index, dpi, max_side)
+    if got and got[1]:
+        return got
+    return rapid_locate_words(path, dpi=dpi, max_side=max_side,
+                             page_index=page_index)
+
+
 def rapid_recover_name(path: str | Path, *, page_index: int = 0,
                        dpi: int = 200, max_side: int = 2400) -> str:
     """定位「乙方：」标签右侧手写值，放大+二值化识别，返回最可信姓名。"""
@@ -679,8 +710,8 @@ def rapid_recover_name(path: str | Path, *, page_index: int = 0,
         return ""
     try:
         from PIL import Image, ImageOps
-        img, words = rapid_locate_words(path, dpi=dpi, max_side=max_side,
-                                        page_index=page_index)
+        img, words = _locate_or_reuse(path, page_index=page_index, dpi=dpi,
+                                      max_side=max_side)
         if img is None or not words:
             return ""
         box = None
@@ -702,24 +733,40 @@ def rapid_recover_name(path: str | Path, *, page_index: int = 0,
             return ""
         crop = img.crop((crop_x0, cy0, crop_x1, cy1))
         engine = _get_engine()
-        candidates: list[str] = []
-        for scale in (3, 4):
-            big = crop.resize((crop.width * scale, crop.height * scale),
-                              Image.LANCZOS)
-            variants = (big, _binarize(big),
-                        ImageOps.autocontrast(big.convert("L")).convert("RGB"))
-            for proc in variants:
-                try:
-                    txts, _ = _ocr_pil(engine, proc)
-                except Exception:
-                    continue
-                for s in txts:
-                    cand = re.sub(r"[^一-龥·]", "", str(s))
-                    if not cand or any(w in cand for w in _NAME_BAD_WORDS):
+
+        def _collect(scales, full: bool) -> list[str]:
+            out: list[str] = []
+            for scale in scales:
+                big = crop.resize((crop.width * scale, crop.height * scale),
+                                  Image.LANCZOS)
+                variants = ((big, _binarize(big),
+                             ImageOps.autocontrast(big.convert("L")).convert("RGB"))
+                            if full else (big, _binarize(big)))
+                for proc in variants:
+                    try:
+                        txts, _ = _ocr_pil(engine, proc)
+                    except Exception:
                         continue
-                    # 姓名 2~4 字最常见；更长的多为正文串入
-                    if 2 <= len(cand) <= 5:
-                        candidates.append(cand)
+                    for s in txts:
+                        cand = re.sub(r"[^一-龥·]", "", str(s))
+                        if not cand or any(w in cand for w in _NAME_BAD_WORDS):
+                            continue
+                        # 姓名 2~4 字最常见；更长的多为正文串入
+                        if 2 <= len(cand) <= 5:
+                            out.append(cand)
+            return out
+
+        # V1.8.0：姓名只是「疑似值」，最终由人工复核列确认。
+        # 先用 3x 原图 + 3x 二值两种处理拿候选（约 3.6s，原来 6 种约 12s），
+        # 两次结果一致即直接采用；不一致时才走完整 6 种投票兜底。
+        quick = _collect((3,), full=False)
+        if quick:
+            from collections import Counter
+            cnt = Counter(quick)
+            top = sorted(cnt.items(), key=lambda kv: (-kv[1], -len(kv[0])))
+            if len(cnt) == 1 or top[0][1] >= max(2, len(quick) - 1):
+                return top[0][0]
+        candidates: list[str] = quick + _collect((3, 4), full=True)
         if not candidates:
             return ""
         # 取出现次数最多、其次最长的候选
@@ -778,8 +825,8 @@ def rapid_recover_dates(path: str | Path, *, page_index: int = 0,
         return "", ""
     try:
         from PIL import Image, ImageOps
-        img, words = rapid_locate_words(path, dpi=dpi, max_side=max_side,
-                                        page_index=page_index)
+        img, words = _locate_or_reuse(path, page_index=page_index, dpi=dpi,
+                                      max_side=max_side)
         if img is None or not words:
             return "", ""
         W, H = img.size
@@ -892,8 +939,8 @@ def rapid_recover_sign_date(path: str | Path, *, page_index: int = -1,
         with pymupdf.open(str(Path(path))) as doc:
             total = doc.page_count
             pi = (total - 1) if page_index < 0 else min(page_index, total - 1)
-        img, words = rapid_locate_words(path, dpi=dpi, max_side=max_side,
-                                        page_index=pi)
+        img, words = _locate_or_reuse(path, page_index=pi, dpi=dpi,
+                                      max_side=max_side)
         if img is None or not words:
             return ""
         W, H = img.size
@@ -962,8 +1009,8 @@ def rapid_recover_department(path: str | Path, *, page_index: int = 0,
         return ""
     try:
         from PIL import Image, ImageOps
-        img, words = rapid_locate_words(path, dpi=dpi, max_side=max_side,
-                                        page_index=page_index)
+        img, words = _locate_or_reuse(path, page_index=page_index, dpi=dpi,
+                                      max_side=max_side)
         if img is None or not words:
             return ""
         W, H = img.size
