@@ -8,7 +8,7 @@ from pathlib import Path
 
 from openpyxl import load_workbook
 
-from pdfrenamer.excel import (FINAL_FILE_NAME, FINAL_HEADER_TAIL, image_col_name,
+from pdfrenamer.excel import (FINAL_FILE_NAME, _final_columns, image_col_name,
                               result_col_name, write_final_excel)
 from pdfrenamer.models import (DOC_OK, ST_MANUAL, ST_OK, ExtractResult,
                                FieldResult, RenameRecord)
@@ -40,21 +40,23 @@ class TestFinalExcel(unittest.TestCase):
         wb = load_workbook(out)
         ws = wb["合同汇总"]
         header = [c.value for c in ws[1]]
-        # 各字段只有一列纯名称，无（复核）/（识别结果）后缀、无图片列
-        for f in FIELDS:
-            self.assertIn(f, header)
-            self.assertNotIn(result_col_name(f), header)
-            self.assertNotIn(image_col_name(f), header)
-        self.assertEqual(header, ["新文件名"] + NAMES + FINAL_HEADER_TAIL)
+        # v1.7.11 新格式：合同名 + 字段（起止合并为期限），无处理时间/PDF类型
+        self.assertEqual(header, _final_columns(NAMES))
+        self.assertIn("合同名", header)
+        self.assertIn("期限", header)
+        self.assertNotIn("开始日期", header)
+        self.assertNotIn("结束日期", header)
+        self.assertNotIn("处理时间", header)
+        self.assertNotIn("PDF 类型", header)
         for gone in ("模式", "原文件名", "提取状态", "缺失字段", "备注"):
             self.assertNotIn(gone, header, "最终表不应含「" + gone + "」列")
         self.assertEqual(len(ws._images), 0, "最终表不含任何图片")
         row2 = [c.value for c in ws[2]]
         self.assertEqual(row2[0], "劳动合同_01_张三.pdf")
         self.assertEqual(row2[header.index("乙方")], "张三")
-        # 表头配色：末两列蓝灰，其余绿色；列宽/行高已设置
-        self.assertEqual(ws.cell(row=1, column=1).fill.fgColor.rgb[-6:], "E2EFDA")
-        self.assertEqual(ws.cell(row=1, column=len(header)).fill.fgColor.rgb[-6:], "D9E2F3")
+        # 表头统一浅绿色；列宽/行高已设置
+        for col in range(1, len(header) + 1):
+            self.assertEqual(ws.cell(row=1, column=col).fill.fgColor.rgb[-6:], "E2EFDA")
         self.assertGreater(ws.row_dimensions[1].height, 0)
         wb.close()
 

@@ -833,18 +833,46 @@ def update_excel_after_rename(path: str | Path, sheet_name: str,
 # 复核表 = 信息汇总.xlsx（出表时给人对照截图复核），
 # 最终表 = 信息汇总_最终.xlsx（改名完成后交付，纯文字、可直接用于台账）。
 FINAL_FILE_NAME = "信息汇总_最终.xlsx"
-# V1.7.7：最终表删掉「模式 / 原文件名 / 提取状态 / 缺失字段 / 备注」，
-# 只留「新文件名 + 各字段（各一列）+ 处理时间 + PDF 类型」。
-FINAL_HEADER_TAIL = ["处理时间", "PDF 类型"]
-_FINAL_TAIL_SET = set(FINAL_HEADER_TAIL)
-# 表头配色：末两列（处理时间/PDF 类型）保持蓝灰，其余（新文件名+字段列）用绿色区分
-_FINAL_HEAD_FILL = "E2EFDA"      # 浅绿：数据/标签列
-_FINAL_TAIL_FILL = "D9E2F3"      # 蓝灰：末两列
+# V1.7.11：按用户给的样例重构 final 表头——
+# 「合同名 + 各字段（开始/结束日期合并为「期限」一列）+ 签订日期 + 用工部门」，
+# 去掉「处理时间 / PDF 类型」；表头统一浅绿色。
+FINAL_NAME_COL = "合同名"
+FINAL_TERM_COL = "期限"          # 开始日期 至 结束日期
+_FINAL_HEAD_FILL = "E2EFDA"      # 浅绿：统一表头
 _FINAL_COL_WIDTH = {
-    "新文件名": 42, "身份证号": 22, "开始日期": 14, "结束日期": 14,
+    "合同名": 42, "身份证号": 22, "期限": 26,
     "签订日期": 14, "用工部门": 14, "乙方": 12, "合同类型": 14,
-    "处理时间": 20, "PDF 类型": 12,
 }
+
+
+def _final_columns(field_names: list[str]) -> list[str]:
+    """由复核表字段名生成最终表列：合同名 + 字段（起止合并为期限）。"""
+    cols = [FINAL_NAME_COL]
+    inserted = False
+    for f in field_names:
+        if f in ("开始日期", "结束日期"):
+            if not inserted:
+                cols.append(FINAL_TERM_COL)
+                inserted = True
+            continue
+        cols.append(f)
+    return cols
+
+
+def _final_field_values(field_names: list[str], get) -> list:
+    """按 _final_columns 的顺序取值；期限 = 开始日期 至 结束日期。"""
+    vals = []
+    inserted = False
+    s = get("开始日期") if "开始日期" in field_names else ""
+    e = get("结束日期") if "结束日期" in field_names else ""
+    for f in field_names:
+        if f in ("开始日期", "结束日期"):
+            if not inserted:
+                vals.append(f"{s} 至 {e}" if (s and e) else (s or e))
+                inserted = True
+            continue
+        vals.append(get(f))
+    return vals
 
 
 def _final_style(ws, header: list[str]) -> None:
@@ -852,19 +880,17 @@ def _final_style(ws, header: list[str]) -> None:
     from openpyxl.styles import Font, PatternFill, Alignment
     from openpyxl.utils import get_column_letter
     for c in ws[1]:
-        name = _cell_text(c)
         c.font = Font(bold=True)
-        c.fill = PatternFill("solid", fgColor=(
-            _FINAL_TAIL_FILL if name in _FINAL_TAIL_SET else _FINAL_HEAD_FILL))
+        c.fill = PatternFill("solid", fgColor=_FINAL_HEAD_FILL)
         c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-    ws.row_dimensions[1].height = 24
+    ws.row_dimensions[1].height = 26
     ws.freeze_panes = "A2"
     for i, name in enumerate(header, 1):
         ws.column_dimensions[get_column_letter(i)].width = _FINAL_COL_WIDTH.get(
             name, max(14, min(28, len(name) * 2 + 10)))
     # 数据行：允许换行，给足行高显示完整内容
     for r in range(2, ws.max_row + 1):
-        ws.row_dimensions[r].height = 22
+        ws.row_dimensions[r].height = 24
         for c in ws[r]:
             c.alignment = Alignment(vertical="center", wrap_text=True)
 
@@ -903,8 +929,8 @@ def write_final_excel(directory: str | Path, results: list, records: list,
                       template: str = "") -> Path | None:
     """改名完成后写出/刷新最终纯文字表，返回路径；失败返回 None。
 
-    表结构：新文件名 + 各字段（各一列）+ 处理时间 + PDF 类型；
-    无图片、无「模式/原文件名/提取状态/缺失字段/备注」。
+    表结构（v1.7.11）：合同名 + 各字段（开始/结束合并为「期限」一列），
+    无图片、无处理时间/PDF 类型等尾巴列；表头统一浅绿色。
 
     **权威数据源 = 复核表《信息汇总.xlsx》**（V1.7.7 修复）：
     复核表保存了所有批次的行、用户改过的复核值、改名后写回的新文件名。
@@ -921,7 +947,7 @@ def write_final_excel(directory: str | Path, results: list, records: list,
     try:
         d = Path(directory)
         d.mkdir(parents=True, exist_ok=True)
-        header = ["新文件名"] + list(field_names) + FINAL_HEADER_TAIL
+        header = _final_columns(field_names)
         out = d / FINAL_FILE_NAME
         review = d / FILE_NAME     # 权威源：信息汇总.xlsx
 
@@ -936,8 +962,6 @@ def write_final_excel(directory: str | Path, results: list, records: list,
                 rh = [_cell_text(c) for c in next(rows_iter)]
                 idx = {h: i for i, h in enumerate(rh)}
                 ni = idx.get("新文件名")
-                ti = idx.get("处理时间")
-                pi = idx.get("PDF 类型")
                 fi = {}
                 for f in field_names:
                     h = result_col_name(f) if result_col_name(f) in idx else f
@@ -945,29 +969,24 @@ def write_final_excel(directory: str | Path, results: list, records: list,
                         fi[f] = idx[h]
                 if ni is not None:
                     review_ok = True
-                    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                     person_idx = fi.get("乙方")
                     for row in rows_iter:
                         def get(i, default=""):
                             return _cell_text(row[i]) if i is not None and i < len(row) else default
+                        def fget(f, default=""):
+                            return get(fi.get(f), default)
                         new_name = get(ni)
                         if not new_name or new_name == "（未改名）":
                             continue
-                        vals = [get(fi[f], missing_value) for f in field_names]
                         # V1.7.10 一致性校正：乙方列已有可信中文姓名时，用它以模板
-                        # 重算新文件名的乙方片段——覆盖 xxN/未知 与 OCR 错字
-                        # （王姓/通律包）两类「复核值没用上」的情形，避免错名进交付表。
-                        # _recalc_name_person 内部已校验姓名可信度与模板结构，
-                        # 文件名本就正确时替换成同值，无副作用。
+                        # 重算新文件名的乙方片段——覆盖 xxN/未知 与 OCR 错字。
                         if person_idx is not None and template:
                             person = get(person_idx)
                             fixed = _recalc_name_person(new_name, template, person)
                             if fixed != new_name:
                                 new_name = fixed
-                        merged[new_name] = [
-                            new_name, *vals,
-                            get(ti, now) or now, get(pi, mode_label) or mode_label,
-                        ]
+                        vals = _final_field_values(field_names, fget)
+                        merged[new_name] = [new_name, *vals]
                 wb.close()
             except Exception:
                 review_ok = False
@@ -987,12 +1006,10 @@ def write_final_excel(directory: str | Path, results: list, records: list,
                     new_name = "（未改名）"
                 else:
                     new_name = r.original_name
-                row = [new_name]
-                for fname in field_names:
+                def vget(fname, default=""):
                     fr = r.fields.get(fname)
-                    row.append(fr.value if fr is not None and not fr.is_missing else missing_value)
-                row.append(datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-                row.append(mode_label)
+                    return (fr.value if fr is not None and not fr.is_missing else missing_value)
+                row = [new_name, *_final_field_values(field_names, vget)]
                 fallback_rows.append(row)
             existing_rows: list[list] = []
             if out.exists():
@@ -1001,15 +1018,21 @@ def write_final_excel(directory: str | Path, results: list, records: list,
                     ws = wb[sheet_name] if sheet_name in wb.sheetnames else wb.active
                     old_header = [_cell_text(c) for c in ws[1]]
                     idx = {h: i for i, h in enumerate(old_header)}
+                    name_key = FINAL_NAME_COL if FINAL_NAME_COL in idx else "新文件名"
                     for i in range(2, ws.max_row + 1):
                         old = [_cell_text(ws.cell(row=i, column=j)) for j in range(1, len(old_header) + 1)]
                         def take(key, default=""):
                             k = idx.get(key)
                             return old[k] if k is not None and k < len(old) else default
-                        existing_rows.append([
-                            take("新文件名"), *[take(f) for f in field_names],
-                            take("处理时间"), take("PDF 类型", mode_label),
-                        ])
+                        nk = take(name_key)
+                        def eget(f, default=""):
+                            if f in ("开始日期", "结束日期") and FINAL_TERM_COL in idx:
+                                term = take(FINAL_TERM_COL)
+                                parts = re.split(r"\s+至\s+", term)
+                                return parts[0] if f == "开始日期" and len(parts) > 0 else (
+                                    parts[1] if f == "结束日期" and len(parts) > 1 else "")
+                            return take(f, default)
+                        existing_rows.append([nk, *_final_field_values(field_names, eget)])
                     wb.close()
                 except Exception:
                     existing_rows = []

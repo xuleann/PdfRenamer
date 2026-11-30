@@ -86,5 +86,36 @@ class TestFinalConsistency(unittest.TestCase):
         wb.close()
 
 
+class TestFinalFormatV1711(unittest.TestCase):
+    def test_new_columns_and_term(self):
+        """v1.7.11：合同名+字段，起止合并为期限（X 至 Y），表头全绿。"""
+        d = Path(tempfile.mkdtemp())
+        from pdfrenamer.excel import result_col_name
+        full = ["合同类型", "乙方", "身份证号", "开始日期", "结束日期", "签订日期", "用工部门"]
+        wb = Workbook(); ws = wb.active; ws.title = SHEET
+        ws.append(["模式", "原文件名", "新文件名",
+                   result_col_name("合同类型"), result_col_name("乙方"),
+                   result_col_name("身份证号"), result_col_name("开始日期"),
+                   result_col_name("结束日期"), result_col_name("签订日期"),
+                   result_col_name("用工部门"), "处理时间", "PDF 类型"])
+        ws.append(["合同", "原始.pdf", "劳动合同_2019_01_张艳东.pdf", "劳动合同",
+                   "张艳东", "132623198106180527", "2019-01-01", "2019-12-31",
+                   "2019-01-01", "办公室", "2026-01-01", "合同"])
+        wb.save(d / FILE_NAME); wb.close()
+        out = write_final_excel(d, [], [], sheet_name=SHEET, mode_label="合同",
+                                field_names=full, template=TPL)
+        wb = load_workbook(out); ws = wb[SHEET]
+        header = [c.value for c in ws[1]]
+        self.assertEqual(header, ["合同名", "合同类型", "乙方", "身份证号", "期限",
+                                  "签订日期", "用工部门"])
+        row = [c.value for c in ws[2]]
+        self.assertEqual(row[header.index("合同名")], "劳动合同_2019_01_张艳东.pdf")
+        self.assertEqual(row[header.index("期限")], "2019-01-01 至 2019-12-31")
+        self.assertEqual(row[header.index("签订日期")], "2019-01-01")
+        for col in range(1, len(header) + 1):
+            self.assertEqual(ws.cell(row=1, column=col).fill.fgColor.rgb[-6:], "E2EFDA")
+        wb.close()
+
+
 if __name__ == "__main__":
     unittest.main()
