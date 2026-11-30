@@ -882,7 +882,8 @@ class MainWindow:
     def _execute_worker(self, directory, results, snap, rid):
         """V1.6.0：按人工复核后的 Excel 值改名（不再截图、不再重写整表）。"""
         try:
-            from ..excel import (read_reviewed_values, update_excel_after_rename,
+            from ..excel import (read_reviewed_values, read_reviewed_rows,
+                                 update_excel_after_rename,
                                  read_current_filenames, write_final_excel,
                                  FINAL_FILE_NAME)
 
@@ -894,8 +895,23 @@ class MainWindow:
             applied = 0
             field_types = {f["name"]: str(f.get("type", "text")) for f in mc["fields"]}
             field_maxlen = {f["name"]: int(f.get("max_len", 0) or 0) for f in mc["fields"]}
-            for r in results:
+
+            # V1.7.10：三重匹配兜底。用户重新扫描/走「恢复」后，results 的文件名
+            # 可能已是改过的新名，与复核表「原文件名」对不上 → 复核值整行被跳过，
+            # 乙方仍是 xxN/错字、final 名字不变。这里对匹配不上的行，再按
+            # 「新文件名」或「行序号」找回用户改过的复核值。
+            review_rows = read_reviewed_rows(xlsx, mc["sheet"], names)
+            by_newname = {str(x.get("新文件名") or ""): x.get("fields") or {}
+                          for x in review_rows if x.get("新文件名")}
+
+            for ri, r in enumerate(results):
                 vals = reviewed.get(r.original_name)
+                if not vals:
+                    # 兜底1：按当前文件名（可能是上次改名结果）匹配复核表新文件名列
+                    vals = by_newname.get(r.original_name)
+                if not vals and ri < len(review_rows):
+                    # 兜底2：按行序号对应（结果顺序与表格行顺序一致）
+                    vals = review_rows[ri].get("fields") or {}
                 if not vals:
                     continue
                 for fname, raw in vals.items():
@@ -985,7 +1001,8 @@ class MainWindow:
                 final_path = write_final_excel(
                     directory, results, records,
                     sheet_name=mc["sheet"], mode_label=mc["label"],
-                    field_names=names, missing_value=snap["missing_value"])
+                    field_names=names, missing_value=snap["missing_value"],
+                    template=snap.get("template", ""))
             except Exception:
                 pass   # 最终表是交付附加物，失败不影响改名与复核表
 

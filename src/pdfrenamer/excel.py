@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from datetime import datetime
 from pathlib import Path
@@ -696,6 +697,59 @@ def read_reviewed_values(path: str | Path, sheet_name: str,
             pass
 
 
+def read_reviewed_rows(path: str | Path, sheet_name: str,
+                       field_names: list[str]) -> list[dict]:
+    """按表格顺序读回复核表的每一行，供改名阶段做「原文件名/新文件名/行序号」匹配。
+
+    V1.7.10：read_reviewed_values 只以「原文件名」为键；一旦用户重新扫描或走
+    「恢复」，results 里的文件名变成已改过的新名，就匹配不上复核值，导致
+    乙方仍是 xxN/错字、final 里名字不变。这里额外保留「新文件名」和行号，
+    让改名阶段能兜底匹配到用户改过的复核值。
+
+    返回: [{"原文件名":.., "新文件名":.., "fields":{字段:值}}, ...]（保序）
+    """
+    from openpyxl import load_workbook
+    p = Path(path)
+    if not p.exists():
+        return []
+    try:
+        wb = load_workbook(p, read_only=True, data_only=True)
+        try:
+            if sheet_name not in wb.sheetnames:
+                return []
+            ws = wb[sheet_name]
+            rows = ws.iter_rows(values_only=False)
+            try:
+                header = [_cell_text(c) for c in next(rows)]
+            except StopIteration:
+                return []
+            idx = {h: i for i, h in enumerate(header)}
+            oi = idx.get("原文件名")
+            ni = idx.get("新文件名")
+            fi = {}
+            for f in field_names:
+                h = result_col_name(f) if result_col_name(f) in idx else f
+                if h in idx:
+                    fi[f] = idx[h]
+            out: list[dict] = []
+            for row in rows:
+                def get(i, default=""):
+                    return _cell_text(row[i]) if i is not None and i < len(row) else default
+                original = get(oi)
+                if not original and ni is None:
+                    continue
+                out.append({
+                    "原文件名": original,
+                    "新文件名": get(ni),
+                    "fields": {f: get(i) for f, i in fi.items()},
+                })
+            return out
+        finally:
+            wb.close()
+    except Exception:
+        return []
+
+
 def read_current_filenames(path: str | Path, sheet_name: str) -> dict[str, str]:
     """读复核表「原文件名 → 新文件名」映射（新文件名=上次改名后磁盘上的当前名）。
 
@@ -815,9 +869,38 @@ def _final_style(ws, header: list[str]) -> None:
             c.alignment = Alignment(vertical="center", wrap_text=True)
 
 
+def _recalc_name_person(old_name: str, template: str, person: str) -> str:
+    """用复核后的乙方值替换文件名里的乙方片段（xxN/未知/OCR错字都覆盖）。
+
+    仅当模板含 {乙方}、person 是可信中文姓名（2~5 字）、且能从 old_name 中
+    按模板结构定位乙方片段时替换；否则原样返回，绝不误伤自定义模板。
+    """
+    if not old_name or not template or "{乙方}" not in template or not person:
+        return old_name
+    if not re.fullmatch(r"[\u4e00-\u9fff·]{2,5}", person):
+        return old_name
+    parts = re.split(r"(\{[^{}]+\})", template)
+    rp = []
+    for seg in parts:
+        if seg == "{乙方}":
+            rp.append("(?P<person>.+?)")
+        elif re.fullmatch(r"\{[^{}]+\}", seg):
+            rp.append(".+?")
+        else:
+            rp.append(re.escape(seg))
+    try:
+        m = re.match("^" + "".join(rp) + r"(\.[^.]+)?$", old_name)
+        if not m:
+            return old_name
+        return old_name[:m.start("person")] + person + old_name[m.end("person"):]
+    except Exception:
+        return old_name
+
+
 def write_final_excel(directory: str | Path, results: list, records: list,
                       *, sheet_name: str, mode_label: str,
-                      field_names: list[str], missing_value: str = "未知") -> Path | None:
+                      field_names: list[str], missing_value: str = "未知",
+                      template: str = "") -> Path | None:
     """改名完成后写出/刷新最终纯文字表，返回路径；失败返回 None。
 
     表结构：新文件名 + 各字段（各一列）+ 处理时间 + PDF 类型；
@@ -863,6 +946,7 @@ def write_final_excel(directory: str | Path, results: list, records: list,
                 if ni is not None:
                     review_ok = True
                     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    person_idx = fi.get("乙方")
                     for row in rows_iter:
                         def get(i, default=""):
                             return _cell_text(row[i]) if i is not None and i < len(row) else default
@@ -870,6 +954,16 @@ def write_final_excel(directory: str | Path, results: list, records: list,
                         if not new_name or new_name == "（未改名）":
                             continue
                         vals = [get(fi[f], missing_value) for f in field_names]
+                        # V1.7.10 一致性校正：乙方列已有可信中文姓名时，用它以模板
+                        # 重算新文件名的乙方片段——覆盖 xxN/未知 与 OCR 错字
+                        # （王姓/通律包）两类「复核值没用上」的情形，避免错名进交付表。
+                        # _recalc_name_person 内部已校验姓名可信度与模板结构，
+                        # 文件名本就正确时替换成同值，无副作用。
+                        if person_idx is not None and template:
+                            person = get(person_idx)
+                            fixed = _recalc_name_person(new_name, template, person)
+                            if fixed != new_name:
+                                new_name = fixed
                         merged[new_name] = [
                             new_name, *vals,
                             get(ti, now) or now, get(pi, mode_label) or mode_label,
