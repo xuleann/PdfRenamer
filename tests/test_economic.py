@@ -1,0 +1,169 @@
+# -*- coding: utf-8 -*-
+"""V1.8.0 经济类合同：字段定位 / 编码归一化 / 汇总表输出 测试。"""
+from __future__ import annotations
+
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from openpyxl import Workbook, load_workbook  # noqa: E402
+
+from pdfrenamer.economic import (ECONOMIC_HEADER, ECONOMIC_PARTY_A,  # noqa: E402
+                                 _row_value, normalize_contract_code)
+from pdfrenamer.engine import ExtractEngine  # noqa: E402
+from pdfrenamer.excel import write_economic_summary  # noqa: E402
+from pdfrenamer.models import ExtractResult, FieldResult, DOC_OK  # noqa: E402
+from pdfrenamer.presets import MODE_ECONOMIC, MODES  # noqa: E402
+from pdfrenamer.renamer import RenameEngine  # noqa: E402
+
+SAMPLES = Path(r"D:/研究生/pdf识别/经济类合同(1)")
+
+
+def _sample(stem: str) -> Path:
+    """样本可能已被本工具改名为「编码 名称.pdf」，按原文件名或编码兜底查找。"""
+    direct = SAMPLES / f"{stem}.pdf"
+    if direct.exists():
+        return direct
+    prefix = {"a0031": "26-HT-131", "a0032": "26-HT-26", "a0033": "26-HT-14"}.get(stem, "")
+    if prefix and SAMPLES.is_dir():
+        for p in SAMPLES.glob(f"{prefix}*.pdf"):
+            return p
+    return direct
+
+
+class CodeNormTests(unittest.TestCase):
+    def test_normalize(self):
+        self.assertEqual(normalize_contract_code("26-HHT-131"), "26-HT-131")
+        self.assertEqual(normalize_contract_code("26-HT-26"), "26-HT-26")
+        self.assertEqual(normalize_contract_code("26 - HT — 14"), "26-HT-14")
+        self.assertEqual(normalize_contract_code("26HT131"), "26-HT-131")
+        self.assertEqual(normalize_contract_code("26-HTT-2O"), "26-HT-20")
+        self.assertEqual(normalize_contract_code("乱码"), "")
+
+
+class RowValueTests(unittest.TestCase):
+    def test_same_row_cell(self):
+        pairs = [
+            ("合同名称", (207, 466, 348, 516)),
+            ("草坪更换工程施工合同", (592, 473, 918, 516)),
+            ("文本页数", (1166, 471, 1306, 520)),
+            ("12页", (1374, 471, 1465, 524)),
+            ("对方单位", (203, 560, 347, 609)),
+            ("上梅苑（北京）", (508, 563, 800, 608)),
+            ("园林科技有限公司", (810, 563, 999, 608)),
+        ]
+        self.assertEqual(_row_value(pairs, ("合同名称",), ("文本页数",)),
+                         "草坪更换工程施工合同")
+        self.assertEqual(_row_value(pairs, ("对方单位",), ("拟盖章份数",)),
+                         "上梅苑（北京）园林科技有限公司")
+
+
+class SummaryTests(unittest.TestCase):
+    def _mk(self, tmp: Path):
+        tmpl = tmp / "汇总表.xlsx"
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Sheet1"
+        ws.append(ECONOMIC_HEADER)
+        wb.create_sheet("Sheet2")
+        wb.save(tmpl)
+        return tmpl
+
+    def test_sort_and_columns(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            tmpl = self._mk(d)
+            specs = [
+                ("26-HT-131", "草坪更换工程施工合同", "上梅苑（北京）园林科技有限公司", "13"),
+                ("26-HT-14", "行政楼地下一层污水坑及活动室维修改造工程合同", "北京金晟源建筑工程有限公司", "1"),
+                ("26-HT-26", "院内集水坑修复工程施工合同", "北京施图美达装饰工程有限公司", "1"),
+            ]
+            results = []
+            for code, name, party, pages in specs:
+                r = ExtractResult(str(d / f"{code}.pdf"), f"{code}.pdf", MODE_ECONOMIC,
+                                  doc_status=DOC_OK)
+                r.fields = {
+                    "中心合同编码": FieldResult("中心合同编码", code, code, "ok"),
+                    "合同名称": FieldResult("合同名称", name, name, "ok"),
+                    "对方单位": FieldResult("对方单位", party, party, "ok"),
+                    "页数": FieldResult("页数", pages, pages, "ok"),
+                }
+                results.append(r)
+
+            out = write_economic_summary(d, results)
+            self.assertEqual(out.name, "汇总表.xlsx")
+            wb = load_workbook(out)
+            ws = wb["Sheet1"]
+            rows = list(ws.iter_rows(values_only=True))
+            self.assertEqual(list(rows[0]), ECONOMIC_HEADER)
+            self.assertEqual(len(rows), 4)
+            self.assertEqual([r[0] for r in rows[1:]], [1, 2, 3])
+            self.assertEqual([r[1] for r in rows[1:]],
+                             ["26-HT-14", "26-HT-26", "26-HT-131"])
+            self.assertEqual([r[2] for r in rows[1:]], [s[1] for s in
+                             sorted(specs, key=lambda x: int(x[0].split("-")[-1]))])
+            self.assertEqual(rows[1][3], ECONOMIC_PARTY_A)
+            self.assertEqual(rows[1][4], "北京金晟源建筑工程有限公司")
+            self.assertEqual((rows[1][5], rows[1][6], rows[1][8]), (None, None, None))
+            self.assertEqual(rows[3][7], 13)
+            self.assertIn("Sheet2", wb.sheetnames)
+            # 模板原件保留（写回同一路径），重复运行幂等
+            write_economic_summary(d, results)
+            wb2 = load_workbook(out)
+            self.assertEqual(wb2["Sheet1"].max_row, 4)
+
+    def test_rename_template(self):
+        r = ExtractResult("x/a0031.pdf", "a0031.pdf", MODE_ECONOMIC, doc_status=DOC_OK)
+        r.fields = {
+            "中心合同编码": FieldResult("中心合同编码", "26-HT-131", "26-HT-131", "ok"),
+            "合同名称": FieldResult("合同名称", "草坪更换工程施工合同",
+                                    "草坪更换工程施工合同", "ok"),
+            "对方单位": FieldResult("对方单位", "上梅苑（北京）园林科技有限公司",
+                                    "上梅苑（北京）园林科技有限公司", "ok"),
+            "页数": FieldResult("页数", "13", "13", "ok"),
+        }
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            shutil.copy(r.path, d / "x.pdf") if Path(r.path).exists() else None
+            eng = RenameEngine(MODES[MODE_ECONOMIC]["template"], "未知", 120)
+            recs = eng.plan([r], d)
+            self.assertEqual(recs[0].new_name, "26-HT-131 草坪更换工程施工合同.pdf")
+
+
+@unittest.skipUnless(SAMPLES.is_dir() and any(SAMPLES.glob("*.pdf")), "缺少经济合同样本")
+class SampleExtractTests(unittest.TestCase):
+    def _extract(self, name: str):
+        eng = ExtractEngine(MODE_ECONOMIC, MODES[MODE_ECONOMIC])
+        return eng.extract_file(_sample(name.replace(".pdf", "")))
+
+    def test_a0031(self):
+        r = self._extract("a0031.pdf")
+        self.assertEqual(r.fields["合同名称"].value, "草坪更换工程施工合同")
+        self.assertEqual(r.fields["对方单位"].value, "上梅苑（北京）园林科技有限公司")
+        self.assertEqual(r.fields["中心合同编码"].value, "26-HT-131")
+        self.assertEqual(r.fields["页数"].value, "13")
+        self.assertEqual(r.doc_status, DOC_OK)
+
+    def test_a0032(self):
+        r = self._extract("a0032.pdf")
+        self.assertEqual(r.fields["合同名称"].value, "院内集水坑修复工程施工合同")
+        self.assertEqual(r.fields["对方单位"].value, "北京施图美达装饰工程有限公司")
+        self.assertEqual(r.fields["中心合同编码"].value, "26-HT-26")
+        self.assertEqual(r.fields["页数"].value, "1")
+
+    def test_a0033(self):
+        r = self._extract("a0033.pdf")
+        self.assertEqual(r.fields["合同名称"].value,
+                         "行政楼地下一层污水坑及活动室维修改造工程合同")
+        self.assertEqual(r.fields["对方单位"].value, "北京金晟源建筑工程有限公司")
+        self.assertEqual(r.fields["中心合同编码"].value, "26-HT-14")
+        self.assertEqual(r.fields["页数"].value, "1")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

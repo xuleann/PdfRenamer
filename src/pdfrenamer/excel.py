@@ -18,7 +18,8 @@ from openpyxl.utils import get_column_letter
 
 from .config import rows_dir
 from .models import (DOC_GARBLED, DOC_ENCRYPTED, DOC_ERROR, DOC_NOT_CONTRACT,
-                     DOC_NO_TEXT, DOC_OK, DOC_PARTIAL, ExtractResult, RenameRecord)
+                     DOC_NO_TEXT, DOC_OK, DOC_PARTIAL, ExtractResult, RenameRecord,
+                     SKIP_DOC_STATUSES)
 from .undo import directory_key
 
 FILE_NAME = "信息汇总.xlsx"
@@ -1053,3 +1054,82 @@ def write_final_excel(directory: str | Path, results: list, records: list,
         return out
     except Exception:
         return None
+
+
+# ---------------------------------------------------------------------------
+# V1.8.0 经济类合同：汇总表.xlsx（模板九列，按合同编码升序，件号从 1 编号）
+# ---------------------------------------------------------------------------
+def write_economic_summary(directory: str | Path, results: list,
+                           *, missing_value: str = "未知") -> Path:
+    """把经济类合同的识别结果写入「汇总表.xlsx」（有模板则原地填表）。
+
+    列固定：件号 / 合同编号 / 合同名称 / 甲方 / 乙方 / 丙方 / 日期 / 页数 / 备注。
+    - 件号从 1 开始，按中心合同编码里的序号从小到大排；
+    - 甲方固定为「国家自然科学基金委员会机关服务中心」；乙方 = 对方单位；
+    - 页数 = PDF 实际页数；丙方、日期、备注留空。
+    """
+    from .economic import (ECONOMIC_FILE_NAME, ECONOMIC_HEADER,
+                           ECONOMIC_PARTY_A, economic_sort_key)
+    d = Path(directory)
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / ECONOMIC_FILE_NAME
+
+    rows = []
+    for r in results or ():
+        if getattr(r, "doc_status", "") in SKIP_DOC_STATUSES:
+            continue
+        def val(name: str, r=r) -> str:
+            fr = r.fields.get(name)
+            return fr.value if fr is not None and not fr.is_missing else ""
+        rows.append((r, val("中心合同编码"), val("合同名称"), val("对方单位"),
+                     val("页数")))
+    rows.sort(key=lambda x: economic_sort_key(x[0]))
+
+    if path.exists():
+        try:
+            wb = load_workbook(path)
+            ws = wb.worksheets[0]
+            if ws.max_row > 1:
+                ws.delete_rows(2, ws.max_row - 1)
+        except Exception:
+            wb = Workbook()
+            ws = wb.active
+            ws.title = "Sheet1"
+    else:
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Sheet1"
+
+    for c, v in enumerate(ECONOMIC_HEADER, 1):
+        cell = ws.cell(row=1, column=c, value=v)
+        cell.font = Font(bold=True)
+        cell.fill = _HEADER_FILL
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+    ws.row_dimensions[1].height = 22
+    ws.freeze_panes = "A2"
+
+    for i, (_r, code, name, party, pages) in enumerate(rows, 1):
+        page_val = int(pages) if str(pages).isdigit() else (pages or missing_value)
+        ws.append([i, code or missing_value, name or missing_value,
+                   ECONOMIC_PARTY_A, party or missing_value, "", "", page_val, ""])
+        for c in range(1, len(ECONOMIC_HEADER) + 1):
+            ws.cell(row=i + 1, column=c).alignment = Alignment(
+                vertical="center", wrap_text=False)
+
+    widths = {"件号": 7, "合同编号": 15, "合同名称": 44, "甲方": 34,
+              "乙方": 36, "丙方": 12, "日期": 12, "页数": 8, "备注": 16}
+    for idx, h in enumerate(ECONOMIC_HEADER, 1):
+        ws.column_dimensions[get_column_letter(idx)].width = widths.get(h, 14)
+
+    try:
+        wb.save(path)
+    except PermissionError as exc:
+        raise ExcelBusyError(
+            "无法保存「汇总表.xlsx」：该文件正被 Excel 打开，请关闭后重试。"
+        ) from exc
+    finally:
+        try:
+            wb.close()
+        except Exception:
+            pass
+    return path

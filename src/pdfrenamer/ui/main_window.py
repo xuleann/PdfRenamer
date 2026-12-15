@@ -23,7 +23,7 @@ from ..excel import (ExcelBusyError, ExcelWriter, load_rows_from_log, recover_ro
 from ..extractor import available_backends
 from ..models import (DOC_NOT_CONTRACT, DOC_OK, DOC_PARTIAL, ExtractResult, FieldResult,
                       SKIP_DOC_STATUSES, ST_MANUAL, ST_MISSING, ST_HEURISTIC, ST_OK)
-from ..presets import MODES, MODE_CONTRACT, MODE_PAPER
+from ..presets import MODES, MODE_CONTRACT, MODE_ECONOMIC, MODE_PAPER
 from ..renamer import RenameEngine
 from ..review import assign_review_codes
 from ..rules import clean_value, normalize_by_type, to_filename_value
@@ -598,6 +598,25 @@ class MainWindow:
             names = [f["name"] for f in snap["mode_cfg"]["fields"] if f.get("enabled", True)]
             records = renamer.plan(results, directory)
 
+            # V1.8.0：经济类合同走「汇总表.xlsx」模板表，不写六字段复核表与截图
+            if snap["mode"] == MODE_ECONOMIC:
+                from ..excel import write_economic_summary
+                snap["image_fields"] = ()
+                snap["excel_busy"] = False
+                try:
+                    out = write_economic_summary(directory, results,
+                                                 missing_value=snap["missing_value"])
+                    self.q.put(("log", f"已生成汇总表：{out}（{len(results)} 行，按合同编码升序）"))
+                except ExcelBusyError as exc:
+                    snap["excel_busy"] = True
+                    self.q.put(("log", str(exc)))
+                except Exception as exc:
+                    self.q.put(("log", f"汇总表写入失败：{type(exc).__name__}: {exc}"))
+                self.q.put(("preview", results, records,
+                            renamer.unknown_placeholders(names), snap,
+                            renamer.next_sequence))
+                return
+
             # V1.6.0：扫描阶段就把识别结果 + 六字段截图写进复核表（此时改名未发生，
             # 原路径有效），人工直接在 Excel 结果列复核修改。
             mc = snap["mode_cfg"]
@@ -857,20 +876,28 @@ class MainWindow:
         results, records, snap, _, next_seq = self.preview_data
         d = snap.get("output_dir") or self.dir_var.get().strip()
         xlsx = Path(d) / "信息汇总.xlsx"
-        if not xlsx.exists():
-            messagebox.showwarning(
-                "找不到复核表",
-                f"未找到复核表：\n{xlsx}\n\n请先点「① 扫描并导出复核表」。",
-                parent=self.root)
-            return
-        if not messagebox.askyesno(
-                "按复核表改名",
-                f"将读取你复核后的表格：\n{xlsx}\n\n"
-                "按表中「乙方 / 身份证号 / 日期 / 用工部门」等结果列的值改名，\n"
-                "并只更新表里的「新文件名」列（不会覆盖你改过的字段值）。\n\n"
-                "确认已保存并关闭 Excel，继续改名？",
-                parent=self.root):
-            return
+        if snap.get("mode") == MODE_ECONOMIC:
+            if not messagebox.askyesno(
+                    "确认改名",
+                    f"将按「中心合同编码 合同名称」重命名 {len(records)} 个 PDF，\n"
+                    f"并刷新「汇总表.xlsx」（按合同编码升序，件号从 1 开始）。\n\n"
+                    "确认继续？", parent=self.root):
+                return
+        else:
+            if not xlsx.exists():
+                messagebox.showwarning(
+                    "找不到复核表",
+                    f"未找到复核表：\n{xlsx}\n\n请先点「① 扫描并导出复核表」。",
+                    parent=self.root)
+                return
+            if not messagebox.askyesno(
+                    "按复核表改名",
+                    f"将读取你复核后的表格：\n{xlsx}\n\n"
+                    "按表中「乙方 / 身份证号 / 日期 / 用工部门」等结果列的值改名，\n"
+                    "并只更新表里的「新文件名」列（不会覆盖你改过的字段值）。\n\n"
+                    "确认已保存并关闭 Excel，继续改名？",
+                    parent=self.root):
+                return
         self._set_busy(True)
         self._log("开始按复核表改名：读取 Excel → 重新生成改名计划 → 重命名 → 更新新文件名列…")
         # 预览表双击补录的值优先级高于 Excel（两者通常不会同时改同一字段）
@@ -886,6 +913,33 @@ class MainWindow:
                                  update_excel_after_rename,
                                  read_current_filenames, write_final_excel,
                                  FINAL_FILE_NAME)
+
+            # V1.8.0：经济类合同——直接按识别结果改名并刷新汇总表（无复核表环节）
+            if snap.get("mode") == MODE_ECONOMIC:
+                renamer = RenameEngine(snap["template"], snap["missing_value"], snap["max_len"],
+                                       sequence_start=snap.get("sequence_counter", 1))
+                records = renamer.plan(results, directory)
+                undo = UndoManager()
+                undo.save_plan(directory, snap["mode"], records, rid)
+                renamer.execute(
+                    records, progress=lambda i, t, n: self.q.put(("progress", i, t, f"改名 {n}")))
+                undo.save_plan(directory, snap["mode"], records, rid)
+                tail = ""
+                try:
+                    from ..excel import write_economic_summary
+                    out = write_economic_summary(directory, results,
+                                                 missing_value=snap["missing_value"])
+                    tail = f"；汇总表：{out}"
+                except ExcelBusyError as exc:
+                    tail = f"；汇总表未刷新：{exc}"
+                except Exception as exc:
+                    tail = f"；汇总表刷新失败：{type(exc).__name__}: {exc}"
+                done = sum(1 for x in records if x.status == "done")
+                failed = sum(1 for x in records if x.status == "failed")
+                skipped = sum(1 for x in records if x.status == "skipped")
+                self.q.put(("done",
+                            f"完成：改名 {done} 个，跳过 {skipped} 个，失败 {failed} 个{tail}"))
+                return
 
             # 1) 读回人工复核值，覆盖识别结果（只覆盖表中非空的字段）
             mc = snap["mode_cfg"]
@@ -1153,16 +1207,27 @@ class MainWindow:
                 elif kind == "preview":
                     self._fill_preview(msg[1], msg[2], msg[3], msg[4], msg[5] if len(msg) > 5 else None)
                     self._set_busy(False)
-                    self.status_var.set("复核表已生成，请打开 Excel 复核，改完保存关闭后点「② 按复核表改名」")
-                    messagebox.showinfo(
-                        "请人工复核",
-                        "扫描完成！已生成《信息汇总.xlsx》复核表。\n\n"
-                        "请打开该表格，逐行核对并直接修改结果列\n"
-                        "（乙方 / 身份证号 / 开始日期 / 结束日期 / 签订日期 / 用工部门），\n"
-                        "右侧图片列是该字段的原件截图供对照。\n\n"
-                        "改完保存并关闭 Excel 后，回到软件点\n"
-                        "「② 按复核表改名」即可按你改过的内容改名。",
-                        parent=self.root)
+                    _snap = msg[4] if len(msg) > 4 else {}
+                    if (_snap or {}).get("mode") == MODE_ECONOMIC:
+                        self.status_var.set("识别完成，确认无误后点「② 按复核表改名」")
+                        messagebox.showinfo(
+                            "识别完成",
+                            "扫描完成！已识别首页的「合同名称 / 对方单位 / 中心合同编码」"
+                            "并生成《汇总表.xlsx》。\n\n"
+                            "请核对预览区（或打开汇总表）确认三项内容无误，\n"
+                            "然后点「② 按复核表改名」即可按「编码 名称」重命名并刷新汇总表。",
+                            parent=self.root)
+                    else:
+                        self.status_var.set("复核表已生成，请打开 Excel 复核，改完保存关闭后点「② 按复核表改名」")
+                        messagebox.showinfo(
+                            "请人工复核",
+                            "扫描完成！已生成《信息汇总.xlsx》复核表。\n\n"
+                            "请打开该表格，逐行核对并直接修改结果列\n"
+                            "（乙方 / 身份证号 / 开始日期 / 结束日期 / 签订日期 / 用工部门），\n"
+                            "右侧图片列是该字段的原件截图供对照。\n\n"
+                            "改完保存并关闭 Excel 后，回到软件点\n"
+                            "「② 按复核表改名」即可按你改过的内容改名。",
+                            parent=self.root)
                 elif kind == "done":
                     self.pb["value"] = 100
                     self._log(msg[1])

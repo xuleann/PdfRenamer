@@ -98,6 +98,38 @@ CONTRACT_FIELDS = [
     },
 ]
 
+# V1.8.0 经济类合同（审批单首页）：合同名称 / 对方单位 / 中心合同编码 / 页数
+# 实际提取由 economic.py 按表格同行单元格定位（比逐行正则稳），这里的正则/关键词
+# 仅作为界面展示、模板校验与手工补录时的字段元数据。
+ECONOMIC_FIELDS = [
+    {
+        "name": "合同名称",
+        "keywords": ["合同名称"],
+        "regex": r"合同名称[ \t:：]*([^\r\n]{4,80})",
+        "enabled": True, "required": True, "type": "text", "max_len": 60,
+    },
+    {
+        "name": "对方单位",
+        "keywords": ["对方单位"],
+        "regex": r"对方单位[ \t:：]*([^\r\n]{4,80})",
+        "enabled": True, "required": True, "type": "text", "max_len": 60,
+    },
+    {
+        "name": "中心合同编码",
+        "keywords": ["中心合同编码"],
+        "regex": r"中心合同编码[^\r\n]{0,12}(\d{2}\s*[-—–－]\s*H{1,3}T\s*[-—–－]\s*\d{1,4})",
+        "enabled": True, "required": True, "type": "text", "max_len": 20,
+    },
+    {
+        "name": "页数",
+        "keywords": ["文本页数"],
+        "regex": r"文本页数[ \t:：]*(\d{1,4})\s*页",
+        "enabled": True, "required": False, "type": "text", "max_len": 6,
+    },
+]
+
+MODE_ECONOMIC = "economic"
+
 MODES: dict[str, dict] = {
     MODE_PAPER: {
         "label": "论文",
@@ -114,6 +146,14 @@ MODES: dict[str, dict] = {
         "template": "{合同类型}_{签订年份}_{序号}_{乙方}",
         "sheet": "合同汇总",
         "fields": CONTRACT_FIELDS,
+    },
+    MODE_ECONOMIC: {
+        "label": "经济合同",
+        "icon": "📑",
+        "description": "经济类合同审批单：合同名称、对方单位、中心合同编码，按「编码 名称」改名并生成汇总表",
+        "template": "{中心合同编码} {合同名称}",
+        "sheet": "经济合同汇总",
+        "fields": ECONOMIC_FIELDS,
     },
 }
 

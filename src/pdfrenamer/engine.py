@@ -18,7 +18,7 @@ from .models import (
     ExtractResult, Field, FieldResult,
     SKIP_DOC_STATUSES, ST_FALLBACK, ST_HEURISTIC, ST_MISSING, ST_OK,
 )
-from .presets import MODE_CONTRACT
+from .presets import MODE_CONTRACT, MODE_ECONOMIC
 from .rules import (DEPARTMENT_CHOICES, clean_person_name, clean_value,
                     detect_contract_type, find_department, find_person_name,
                     is_placeholder, normalize_by_type, parse_duration_range,
@@ -345,8 +345,38 @@ class ExtractEngine:
             note = (note + " " if note else "") + "手写字段，建议核对"
         return FieldResult(field.name, display, file_value or self.missing_value, status, note)
 
+    def _extract_economic(self, p: Path) -> ExtractResult:
+        """V1.8.0 经济类合同：首页审批单表格三字段 + PDF 页数（economic.py）。"""
+        from .economic import extract_economic
+        data = extract_economic(p)
+        status = data.get("_doc_status", "")
+        res = ExtractResult(str(p), p.name, self.mode, doc_status=DOC_ERROR,
+                            text_chars=0, note=data.get("_note", ""))
+        if status == "error":
+            res.doc_status = DOC_ERROR
+        elif status == "no_text_layer":
+            res.doc_status = DOC_NO_TEXT
+        elif status == "ok":
+            res.doc_status = DOC_OK
+        else:
+            res.doc_status = DOC_PARTIAL
+        for f in self.fields:
+            val = str(data.get(f.name, "") or "").strip()
+            if not val:
+                res.fields[f.name] = FieldResult(f.name, "", self.missing_value,
+                                                 ST_MISSING, res.note or "未识别到")
+                continue
+            res.fields[f.name] = FieldResult(
+                f.name, val,
+                to_filename_value(val, f.type, f.max_len) or self.missing_value,
+                ST_OK, "")
+        return res
+
     def extract_file(self, path: str | Path) -> ExtractResult:
         p = Path(path)
+        # V1.8.0：经济类合同走专用审批单提取，不经过劳动合同的手写字段/闸门逻辑
+        if self.mode == MODE_ECONOMIC:
+            return self._extract_economic(p)
 
         # V1.7.0：合同前置页定位——有些合同前面夹了审批表/说明页，
         # 真正的合同从「劳动合同书/劳务合同书」标题页开始。先找到这一页，

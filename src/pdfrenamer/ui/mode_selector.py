@@ -5,7 +5,7 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import ttk
 
-from ..presets import MODES, MODE_CONTRACT, MODE_PAPER
+from ..presets import MODES
 from . import theme
 
 
@@ -71,13 +71,13 @@ def ask_mode(parent: tk.Misc, last_mode: str = "", remember: bool = True):
     ttk.Label(head, text="请选择本次要处理的资料类型",
               foreground=theme.PRIMARY,
               font=("Microsoft YaHei UI", 14, "bold")).pack(anchor="w")
-    ttk.Label(head, text="两种模式使用不同规则，之后可随时从「模式」菜单切换。",
-              foreground=theme.MUTED, wraplength=560).pack(anchor="w", pady=(4, 0))
+    ttk.Label(head, text=f"{len(MODES)} 种模式使用不同规则，之后可随时从「模式」菜单切换。",
+              foreground=theme.MUTED, wraplength=620).pack(anchor="w", pady=(4, 0))
 
     cards = ttk.Frame(dlg, padding=(20, 8))
     cards.pack(fill="both", expand=True)
-    cards.columnconfigure(0, weight=1)
-    cards.columnconfigure(1, weight=1)
+    for _c in range(len(MODES)):
+        cards.columnconfigure(_c, weight=1)
     cards.rowconfigure(0, weight=1)
 
     def choose(mode: str) -> None:
@@ -85,10 +85,12 @@ def ask_mode(parent: tk.Misc, last_mode: str = "", remember: bool = True):
         result["remember"] = remember_var.get()
         dlg.destroy()
 
-    for col, mode in ((0, MODE_PAPER), (1, MODE_CONTRACT)):
-        cfg = MODES[mode]
-        card = ttk.Frame(cards, style="Card.TFrame", padding=14)
-        card.grid(row=0, column=col, padx=(0, 8) if col == 0 else (8, 0), sticky="nsew")
+    _n = len(MODES)
+    _wrap = 200 if _n >= 3 else 240
+    for col, (mode, cfg) in enumerate(MODES.items()):
+        card = ttk.Frame(cards, style="Card.TFrame", padding=12)
+        _pad = (0, 6) if col == 0 else ((6, 0) if col == _n - 1 else (6, 6))
+        card.grid(row=0, column=col, padx=_pad, sticky="nsew")
 
         def on_card_click(event, m=mode):
             # 整张卡片可点：即便按钮因 DPI/字体问题被挤出可视区，点文字也能进入
@@ -102,10 +104,10 @@ def ask_mode(parent: tk.Misc, last_mode: str = "", remember: bool = True):
         title_lbl = ttk.Label(card, text=cfg["label"], foreground=theme.PRIMARY,
                               font=("Microsoft YaHei UI", 18, "bold"))
         title_lbl.pack(pady=(2, 2))
-        desc_lbl = ttk.Label(card, text=cfg["description"], wraplength=240, justify="center",
+        desc_lbl = ttk.Label(card, text=cfg["description"], wraplength=_wrap, justify="center",
                              foreground=theme.MUTED)
         desc_lbl.pack(pady=(0, 8))
-        tpl_lbl = ttk.Label(card, text="默认命名：\n" + cfg["template"], wraplength=240,
+        tpl_lbl = ttk.Label(card, text="默认命名：\n" + cfg["template"], wraplength=_wrap,
                             justify="center", font=theme.FONT_MONO)
         tpl_lbl.pack(pady=(0, 10))
         btn = ttk.Button(card, text=f"进入「{cfg['label']}」模式",
