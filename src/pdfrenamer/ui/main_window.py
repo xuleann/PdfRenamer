@@ -604,7 +604,7 @@ class MainWindow:
                 snap["image_fields"] = ()
                 snap["excel_busy"] = False
                 try:
-                    out = write_economic_summary(directory, results,
+                    out = write_economic_summary(directory, results, records=records,
                                                  missing_value=snap["missing_value"])
                     self.q.put(("log", f"已生成汇总表：{out}（{len(results)} 行，按合同编码升序）"))
                 except ExcelBusyError as exc:
@@ -927,7 +927,7 @@ class MainWindow:
                 tail = ""
                 try:
                     from ..excel import write_economic_summary
-                    out = write_economic_summary(directory, results,
+                    out = write_economic_summary(directory, results, records=records,
                                                  missing_value=snap["missing_value"])
                     tail = f"；汇总表：{out}"
                 except ExcelBusyError as exc:

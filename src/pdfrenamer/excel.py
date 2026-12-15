@@ -1060,11 +1060,12 @@ def write_final_excel(directory: str | Path, results: list, records: list,
 # V1.8.0 经济类合同：汇总表.xlsx（模板九列，按合同编码升序，件号从 1 编号）
 # ---------------------------------------------------------------------------
 def write_economic_summary(directory: str | Path, results: list,
-                           *, missing_value: str = "未知") -> Path:
+                           *, records=None, missing_value: str = "未知") -> Path:
     """把经济类合同的识别结果写入「汇总表.xlsx」（有模板则原地填表）。
 
-    列固定：件号 / 合同编号 / 合同名称 / 甲方 / 乙方 / 丙方 / 日期 / 页数 / 备注。
+    列固定：件号 / 文件名 / 合同编号 / 合同名称 / 甲方 / 乙方 / 丙方 / 日期 / 页数 / 备注。
     - 件号从 1 开始，按中心合同编码里的序号从小到大排；
+    - 文件名 = 该 PDF 在目录里的名称（已改名则用改名后的名称）；
     - 甲方固定为「国家自然科学基金委员会机关服务中心」；乙方 = 对方单位；
     - 页数 = PDF 实际页数；丙方、日期、备注留空。
     """
@@ -1074,6 +1075,14 @@ def write_economic_summary(directory: str | Path, results: list,
     d.mkdir(parents=True, exist_ok=True)
     path = d / ECONOMIC_FILE_NAME
 
+    # 原文件名 → 改名后的实际文件名（优先用改名计划/执行结果里的 new_name）
+    name_map: dict[str, str] = {}
+    for rec in records or ():
+        new_name = getattr(rec, "new_name", "") or ""
+        status = getattr(rec, "status", "")
+        if new_name and status in ("planned", "done", "unchanged"):
+            name_map[str(getattr(rec, "original", ""))] = new_name
+
     rows = []
     for r in results or ():
         if getattr(r, "doc_status", "") in SKIP_DOC_STATUSES:
@@ -1081,7 +1090,8 @@ def write_economic_summary(directory: str | Path, results: list,
         def val(name: str, r=r) -> str:
             fr = r.fields.get(name)
             return fr.value if fr is not None and not fr.is_missing else ""
-        rows.append((r, val("中心合同编码"), val("合同名称"), val("对方单位"),
+        fname = name_map.get(r.original_name, r.original_name)
+        rows.append((r, fname, val("中心合同编码"), val("合同名称"), val("对方单位"),
                      val("页数")))
     rows.sort(key=lambda x: economic_sort_key(x[0]))
 
@@ -1108,16 +1118,17 @@ def write_economic_summary(directory: str | Path, results: list,
     ws.row_dimensions[1].height = 22
     ws.freeze_panes = "A2"
 
-    for i, (_r, code, name, party, pages) in enumerate(rows, 1):
+    for i, (_r, fname, code, name, party, pages) in enumerate(rows, 1):
         page_val = int(pages) if str(pages).isdigit() else (pages or missing_value)
-        ws.append([i, code or missing_value, name or missing_value,
-                   ECONOMIC_PARTY_A, party or missing_value, "", "", page_val, ""])
+        ws.append([i, fname or missing_value, code or missing_value,
+                   name or missing_value, ECONOMIC_PARTY_A,
+                   party or missing_value, "", "", page_val, ""])
         for c in range(1, len(ECONOMIC_HEADER) + 1):
             ws.cell(row=i + 1, column=c).alignment = Alignment(
                 vertical="center", wrap_text=False)
 
-    widths = {"件号": 7, "合同编号": 15, "合同名称": 44, "甲方": 34,
-              "乙方": 36, "丙方": 12, "日期": 12, "页数": 8, "备注": 16}
+    widths = {"件号": 7, "文件名": 46, "合同编号": 15, "合同名称": 44,
+              "甲方": 34, "乙方": 36, "丙方": 12, "日期": 12, "页数": 8, "备注": 16}
     for idx, h in enumerate(ECONOMIC_HEADER, 1):
         ws.column_dimensions[get_column_letter(idx)].width = widths.get(h, 14)
 

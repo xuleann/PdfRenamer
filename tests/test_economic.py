@@ -17,7 +17,7 @@ from pdfrenamer.economic import (ECONOMIC_HEADER, ECONOMIC_PARTY_A,  # noqa: E40
                                  _row_value, normalize_contract_code)
 from pdfrenamer.engine import ExtractEngine  # noqa: E402
 from pdfrenamer.excel import write_economic_summary  # noqa: E402
-from pdfrenamer.models import ExtractResult, FieldResult, DOC_OK  # noqa: E402
+from pdfrenamer.models import ExtractResult, FieldResult, RenameRecord, DOC_OK  # noqa: E402
 from pdfrenamer.presets import MODE_ECONOMIC, MODES  # noqa: E402
 from pdfrenamer.renamer import RenameEngine  # noqa: E402
 
@@ -95,27 +95,46 @@ class SummaryTests(unittest.TestCase):
                 }
                 results.append(r)
 
-            out = write_economic_summary(d, results)
+            recs = []
+            for r in results:
+                rec = RenameRecord(r.path, r.path, r.original_name,
+                                   f"{r.fields['中心合同编码'].value} {r.fields['合同名称'].value}.pdf")
+                rec.status = "planned"
+                recs.append(rec)
+
+            out = write_economic_summary(d, results, records=recs)
             self.assertEqual(out.name, "汇总表.xlsx")
             wb = load_workbook(out)
             ws = wb["Sheet1"]
             rows = list(ws.iter_rows(values_only=True))
             self.assertEqual(list(rows[0]), ECONOMIC_HEADER)
+            self.assertEqual(len(rows[0]), 10)
+            self.assertEqual(list(rows[0])[1], "文件名")
             self.assertEqual(len(rows), 4)
             self.assertEqual([r[0] for r in rows[1:]], [1, 2, 3])
-            self.assertEqual([r[1] for r in rows[1:]],
+            self.assertEqual([r[2] for r in rows[1:]],
                              ["26-HT-14", "26-HT-26", "26-HT-131"])
-            self.assertEqual([r[2] for r in rows[1:]], [s[1] for s in
+            # 文件名列 = 改名后的实际名称（按编码升序排列）
+            self.assertEqual([r[1] for r in rows[1:]], [
+                "26-HT-14 行政楼地下一层污水坑及活动室维修改造工程合同.pdf",
+                "26-HT-26 院内集水坑修复工程施工合同.pdf",
+                "26-HT-131 草坪更换工程施工合同.pdf",
+            ])
+            self.assertEqual([r[3] for r in rows[1:]], [s[1] for s in
                              sorted(specs, key=lambda x: int(x[0].split("-")[-1]))])
-            self.assertEqual(rows[1][3], ECONOMIC_PARTY_A)
-            self.assertEqual(rows[1][4], "北京金晟源建筑工程有限公司")
-            self.assertEqual((rows[1][5], rows[1][6], rows[1][8]), (None, None, None))
-            self.assertEqual(rows[3][7], 13)
+            self.assertEqual(rows[1][4], ECONOMIC_PARTY_A)
+            self.assertEqual(rows[1][5], "北京金晟源建筑工程有限公司")
+            self.assertEqual((rows[1][6], rows[1][7], rows[1][9]), (None, None, None))
+            self.assertEqual(rows[3][8], 13)
             self.assertIn("Sheet2", wb.sheetnames)
-            # 模板原件保留（写回同一路径），重复运行幂等
-            write_economic_summary(d, results)
+            # 重复运行幂等（不重复追加）
+            write_economic_summary(d, results, records=recs)
             wb2 = load_workbook(out)
             self.assertEqual(wb2["Sheet1"].max_row, 4)
+            # 未传 records 时文件名退回原文件名
+            write_economic_summary(d, results)
+            rows3 = list(load_workbook(out)["Sheet1"].iter_rows(values_only=True))
+            self.assertEqual(rows3[1][1], results[1].original_name)
 
     def test_rename_template(self):
         r = ExtractResult("x/a0031.pdf", "a0031.pdf", MODE_ECONOMIC, doc_status=DOC_OK)

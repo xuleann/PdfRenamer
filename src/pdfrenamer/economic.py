@@ -24,7 +24,7 @@ from pathlib import Path
 ECONOMIC_PARTY_A = "国家自然科学基金委员会机关服务中心"
 
 # 汇总表（模板）固定表头
-ECONOMIC_HEADER = ["件号", "合同编号", "合同名称", "甲方", "乙方",
+ECONOMIC_HEADER = ["件号", "文件名", "合同编号", "合同名称", "甲方", "乙方",
                    "丙方", "日期", "页数", "备注"]
 ECONOMIC_FILE_NAME = "汇总表.xlsx"
 
