@@ -19,7 +19,7 @@ from .. import __version__
 from ..config import appdata_dir, load_config, resource_path, save_config
 from ..engine import ExtractEngine, list_pdfs, check_same_parent, normalize_pdf_paths
 from ..excel import (ExcelBusyError, ExcelWriter, load_rows_from_log, recover_rows,
-                     result_col_name)
+                     result_col_name, write_economic_summary)
 from ..extractor import available_backends
 from ..models import (DOC_NOT_CONTRACT, DOC_OK, DOC_PARTIAL, ExtractResult, FieldResult,
                       SKIP_DOC_STATUSES, ST_MANUAL, ST_MISSING, ST_HEURISTIC, ST_OK)
@@ -305,6 +305,11 @@ class MainWindow:
         self.btn_undo.pack(side="left", padx=4)
         self.btn_recover = ttk.Button(bottom, text="恢复", command=self._on_recover)
         self.btn_recover.pack(side="left", padx=4)
+        # V1.8.2：经济类合同专用一键处理按钮（识别 → 改名 → 汇总表.xlsx），与当前模式无关
+        self.btn_econ = ttk.Button(bottom, text="经济合同一键处理",
+                                   command=self._on_economic_run,
+                                   style="Accent.TButton")
+        self.btn_econ.pack(side="left", padx=(10, 4))
         self.pb = ttk.Progressbar(bottom, mode="determinate", maximum=100, length=180)
         self.pb.pack(side="right", padx=(6, 0))
 
@@ -543,7 +548,109 @@ class MainWindow:
         self.btn_scan.config(state=state)
         self.btn_undo.config(state=state)
         self.btn_recover.config(state=state)
+        if hasattr(self, "btn_econ"):
+            self.btn_econ.config(state=state)
         self.btn_exec.config(state="disabled" if busy else ("normal" if self.preview_data else "disabled"))
+
+    # ------------------------------------------------------------------ 经济合同一键处理
+    def _on_economic_run(self):
+        """V1.8.2：不切换界面模式，直接按经济类合同要求处理当前目录的 PDF。
+
+        一键完成：识别首页三字段+页数 → 按「编码 名称」改名 → 写《汇总表.xlsx》。
+        """
+        if self.busy:
+            return
+        d, files = self._resolve_input()
+        if not d or not Path(d).is_dir():
+            d = filedialog.askdirectory(title="选择包含经济类合同 PDF 的文件夹",
+                                        initialdir=self.dir_var.get() or None,
+                                        parent=self.root)
+            if not d:
+                return
+            self.dir_var.set(d)
+            self.input_mode_var.set("folder")
+            self._refresh_count()
+            files = list_pdfs(d)
+        if not files:
+            messagebox.showinfo("没有 PDF", "所选位置没有可处理的 PDF 文件。", parent=self.root)
+            return
+        if not messagebox.askyesno(
+                "经济合同一键处理",
+                f"将处理 {len(files)} 个 PDF：\n"
+                "① 识别首页「合同名称 / 对方单位 / 中心合同编码」与页数；\n"
+                "② 按「中心合同编码 合同名称」重命名；\n"
+                "③ 生成《汇总表.xlsx》（按编码升序、件号从 1，含文件名列）。\n\n"
+                "改名可撤销。确认开始？", parent=self.root):
+            return
+        try:
+            snap = self._snapshot(d)
+        except ValueError:
+            messagebox.showwarning("格式错误", "「读取前 N 页」「文件名长度上限」必须是数字。",
+                                   parent=self.root)
+            return
+        self._clear_preview()
+        self._set_busy(True)
+        self._log(f"开始经济合同一键处理：{len(files)} 个 PDF…")
+        threading.Thread(target=self._economic_worker,
+                         args=(d, files, snap), daemon=True).start()
+
+    def _economic_worker(self, directory, files, snap):
+        try:
+            mc = deepcopy(MODES[MODE_ECONOMIC])
+            engine = ExtractEngine(
+                MODE_ECONOMIC, mc, snap["backend"], snap["first_pages"],
+                snap["last_pages"], snap["missing_value"],
+                contract_gate=False,
+                gate_threshold=snap["contract_gate_threshold"],
+                scan_ocr_enabled=snap["scan_ocr_enabled"],
+                scan_ocr_max_pages=snap["scan_ocr_max_pages"],
+                scan_ocr_include_last_page=snap["scan_ocr_include_last_page"],
+                scan_ocr_dpi=snap["scan_ocr_dpi"],
+                scan_ocr_max_side=snap["scan_ocr_max_side"],
+                scan_ocr_timeout=snap["scan_ocr_timeout"],
+                scan_ocr_lang=snap["scan_ocr_lang"],
+                scan_rapid_enabled=snap["scan_rapid_enabled"],
+                capture_field_images=False,
+            )
+            results = engine.extract_many(
+                files, progress=lambda i, t, n: self.q.put(("progress", i, t, f"识别 {n}")))
+            renamer = RenameEngine(mc.get("template", ""), snap["missing_value"],
+                                   snap["max_len"], sequence_start=1)
+            records = renamer.plan(results, directory)
+            rid = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+            undo = UndoManager()
+            undo.save_plan(directory, MODE_ECONOMIC, records, rid)
+            renamer.execute(
+                records, progress=lambda i, t, n: self.q.put(("progress", i, t, f"改名 {n}")))
+            undo.save_plan(directory, MODE_ECONOMIC, records, rid)
+
+            tail = ""
+            try:
+                out = write_economic_summary(directory, results, records=records,
+                                             missing_value=snap["missing_value"])
+                tail = f"\n汇总表已更新：{out}"
+            except ExcelBusyError as exc:
+                tail = f"\n汇总表未写入：{exc}"
+            except Exception as exc:
+                tail = f"\n汇总表写入失败：{type(exc).__name__}: {exc}"
+
+            details = []
+            for r, rec in zip(results, records):
+                if rec.status == "done":
+                    details.append(f"[已改名] {rec.original} → {rec.new_name}")
+                elif rec.status == "unchanged":
+                    details.append(f"[已符合] {rec.original}")
+                elif rec.status == "skipped":
+                    details.append(f"[跳过] {rec.original}：{rec.reason}")
+                else:
+                    details.append(f"[失败] {rec.original}：{rec.reason or rec.status}")
+            done = sum(1 for x in records if x.status in ("done", "unchanged"))
+            bad = sum(1 for x in records if x.status in ("failed", "skipped"))
+            msg = (f"经济合同处理完成：成功 {done} 个，失败/跳过 {bad} 个{tail}\n\n"
+                   + "\n".join(details))
+            self.q.put(("economic_done", msg))
+        except Exception:
+            self.q.put(("error", traceback.format_exc()))
 
     def _on_scan(self):
         if self.busy:
@@ -600,7 +707,6 @@ class MainWindow:
 
             # V1.8.0：经济类合同走「汇总表.xlsx」模板表，不写六字段复核表与截图
             if snap["mode"] == MODE_ECONOMIC:
-                from ..excel import write_economic_summary
                 snap["image_fields"] = ()
                 snap["excel_busy"] = False
                 try:
@@ -926,7 +1032,6 @@ class MainWindow:
                 undo.save_plan(directory, snap["mode"], records, rid)
                 tail = ""
                 try:
-                    from ..excel import write_economic_summary
                     out = write_economic_summary(directory, results, records=records,
                                                  missing_value=snap["missing_value"])
                     tail = f"；汇总表：{out}"
@@ -1235,6 +1340,13 @@ class MainWindow:
                     self._refresh_count()
                     self.status_var.set("处理完成")
                     messagebox.showinfo("处理完成", msg[1], parent=self.root)
+                elif kind == "economic_done":
+                    self.pb["value"] = 100
+                    self._log(msg[1])
+                    self._set_busy(False)
+                    self._refresh_count()
+                    self.status_var.set("经济合同处理完成")
+                    messagebox.showinfo("经济合同处理完成", msg[1], parent=self.root)
                 elif kind == "excel_busy":
                     self._log("Excel 写入失败：" + msg[1])
                     self._set_busy(False)

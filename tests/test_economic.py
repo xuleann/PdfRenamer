@@ -186,3 +186,56 @@ class SampleExtractTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+@unittest.skipUnless(SAMPLES.is_dir() and any(SAMPLES.glob("*.pdf")), "缺少经济合同样本")
+class OneClickWorkerTests(unittest.TestCase):
+    """V1.8.2：主界面「经济合同一键处理」后台流程（worker 单测）。"""
+
+    def test_economic_worker_renames_and_writes_summary(self):
+        import queue
+        from pdfrenamer.ui.main_window import MainWindow
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            for stem in ("a0031", "a0032", "a0033"):
+                shutil.copy2(_sample(stem), d / f"{stem}.pdf")
+            files = sorted(d.glob("*.pdf"))
+
+            class _Fake:
+                pass
+
+            fake = _Fake()
+            fake.q = queue.Queue()
+            snap = {
+                "template": MODES[MODE_ECONOMIC]["template"],
+                "backend": "pymupdf", "first_pages": 3, "last_pages": 0,
+                "missing_value": "未知", "max_len": 120,
+                "contract_gate_threshold": 2,
+                "scan_ocr_enabled": True, "scan_ocr_max_pages": 2,
+                "scan_ocr_include_last_page": True, "scan_ocr_dpi": 200,
+                "scan_ocr_max_side": 2400, "scan_ocr_timeout": 60,
+                "scan_ocr_lang": "auto", "scan_rapid_enabled": True,
+            }
+            MainWindow._economic_worker(fake, str(d), files, snap)
+
+            msgs = []
+            while not fake.q.empty():
+                msgs.append(fake.q.get())
+            done = [m for m in msgs if m[0] == "economic_done"]
+            errors = [m for m in msgs if m[0] == "error"]
+            self.assertFalse(errors, errors[:1])
+            self.assertEqual(len(done), 1)
+
+            self.assertTrue((d / "26-HT-131 草坪更换工程施工合同.pdf").exists())
+            self.assertTrue((d / "26-HT-26 院内集水坑修复工程施工合同.pdf").exists())
+            self.assertTrue((d / "26-HT-14 行政楼地下一层污水坑及活动室维修改造工程合同.pdf").exists())
+            self.assertFalse((d / "a0031.pdf").exists())
+
+            ws = load_workbook(d / "汇总表.xlsx").worksheets[0]
+            rows = list(ws.iter_rows(values_only=True))
+            self.assertEqual(list(rows[0]), ECONOMIC_HEADER)
+            self.assertEqual([r[2] for r in rows[1:]],
+                             ["26-HT-14", "26-HT-26", "26-HT-131"])
+            self.assertEqual(rows[3][1], "26-HT-131 草坪更换工程施工合同.pdf")
+            self.assertEqual(rows[3][8], 13)
