@@ -307,10 +307,10 @@ class MainWindow:
         self.btn_recover = ttk.Button(bottom, text="恢复", command=self._on_recover)
         self.btn_recover.pack(side="left", padx=4)
         # V1.8.3：经济合同一键处理——跳过复核表，直接用识别字段改名+导出汇总表
+        # 显隐由 _load_mode 按当前模式控制（仅经济合同模式显示）
         self.btn_econ = ttk.Button(bottom, text="经济合同一键处理",
                                    command=self._on_economic_run,
                                    style="Accent.TButton")
-        self.btn_econ.pack(side="left", padx=(10, 4))
         self.pb = ttk.Progressbar(bottom, mode="determinate", maximum=100, length=180)
         self.pb.pack(side="right", padx=(6, 0))
 
@@ -446,6 +446,13 @@ class MainWindow:
         mc = self.cfg["modes"][self.mode]
         self.mode_var.set(self.mode)
         self.mode_title_var.set(f"当前模式：{mc['label']}　|　{mc['description']}")
+        # 「经济合同一键处理」只在经济合同模式显示，其它模式隐藏
+        if getattr(self, "btn_econ", None) is not None:
+            if self.mode == MODE_ECONOMIC:
+                if not self.btn_econ.winfo_manager():
+                    self.btn_econ.pack(side="left", padx=(10, 4))
+            elif self.btn_econ.winfo_manager():
+                self.btn_econ.pack_forget()
         self.editor.set_fields(mc.get("fields", []), self.mode)
         self.template_var.set(mc.get("template", ""))
         self._validate_template()
