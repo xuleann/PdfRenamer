@@ -26,7 +26,9 @@ ECONOMIC_PARTY_A = "国家自然科学基金委员会机关服务中心"
 # 汇总表（模板）固定表头
 ECONOMIC_HEADER = ["件号", "文件名", "合同编号", "合同名称", "甲方", "乙方",
                    "丙方", "日期", "页数", "备注"]
-ECONOMIC_FILE_NAME = "汇总表.xlsx"
+ECONOMIC_FILE_NAME = "汇总表.xlsx"         # 改名后输出的最终表
+ECONOMIC_REVIEW_NAME = "复核表.xlsx"       # 扫描阶段输出的复核表（v1.8.3）
+ECONOMIC_SHEET = "复核表"                  # 复核表/汇总表的工作表名
 
 # 三字段的标签 / 结束边界（表格右侧下一列标签）
 NAME_LABELS = ("合同名称",)
@@ -191,3 +193,181 @@ def economic_sort_key(result) -> tuple:
     code = (fr.value if fr is not None and not fr.is_missing else "") or ""
     m = re.search(r"-(\d+)$", code)
     return (int(m.group(1)) if m else 10 ** 9, code)
+
+
+# ---------------------------------------------------------------------------
+# V1.8.3：复核表四个「复核 + 原图」字段的截图。
+# 合同编码/合同名称/甲方 取首页审批单相应标签同行右侧值区；
+# 乙方取第 1 页「对方单位」值区，并附第 2 页正文「乙方：」行做校对。
+# ---------------------------------------------------------------------------
+ECONOMIC_IMAGE_FIELDS = ("合同编码", "合同名称", "甲方", "乙方")
+
+
+def _crop_image(img, box, pad_x=10, pad_y=8):
+    """从 PIL 图按框裁剪并压缩成 PNG 字节；越界自动收窄。"""
+    from io import BytesIO
+    if img is None or not box:
+        return b""
+    w, h = img.size
+    x0, y0, x1, y1 = [float(v) for v in box]
+    x0, y0 = max(0, int(x0 - pad_x)), max(0, int(y0 - pad_y))
+    x1, y1 = min(w, int(x1 + pad_x)), min(h, int(y1 + pad_y))
+    if x1 - x0 < 8 or y1 - y0 < 8:
+        return b""
+    try:
+        buf = BytesIO()
+        # 保留彩色原图（不转灰度），PNG 无损压缩，保证文字清晰
+        img.crop((x0, y0, x1, y1)).save(buf, format="PNG", optimize=True)
+        return buf.getvalue()
+    except Exception:
+        return b""
+
+
+def _row_value_box(pairs, labels, stops):
+    """与 _row_value 同源，但返回同行右侧值区的整体框（用于截图）。"""
+    lb = _find_label(pairs, labels)
+    if lb is None:
+        return None
+    lx1, ly1, lx2, ly2 = lb
+    lh = max(1.0, ly2 - ly1)
+    stop_set = {_norm_label(s) for s in stops}
+    band = []
+    for t, b in pairs:
+        bx1, by1, bx2, by2 = b
+        if bx1 < lx2 - 8 or bx2 <= lx2 + 2:
+            continue
+        bh = max(1.0, by2 - by1)
+        if _overlap(by1, by2, ly1, ly2) < 0.35 * min(bh, lh):
+            continue
+        band.append((t, b))
+    limit = None
+    for t, b in band:
+        if any(_norm_label(t) == s or s in _norm_label(t) for s in stop_set):
+            if limit is None or b[0] < limit:
+                limit = b[0]
+    vals = [(t, b) for t, b in band if limit is None or b[0] < limit - 4]
+    if not vals:
+        # 没有值框时至少截标签右侧一段固定宽度，保证有图可看
+        return (lx2 + 4, ly1, lx2 + max(220.0, (lx2 - lx1) * 2.2), ly2)
+    vals.sort(key=lambda x: x[1][0])
+    return (min(b[0] for _, b in vals), min(b[1] for _, b in vals),
+            max(b[2] for _, b in vals), max(b[3] for _, b in vals))
+
+
+def _page_pairs(pdf_path, page_index, dpi=200, max_side=2400):
+    """取一页的 (图像, 像素坐标词框)。有文本层用词框×缩放，无则 OCR。"""
+    import pymupdf
+    from .extractor.ocr_rapid import rapid_locate_words
+    try:
+        with pymupdf.open(str(pdf_path)) as doc:
+            if page_index >= doc.page_count:
+                return None, []
+            page = doc.load_page(page_index)
+            scale = min(dpi / 72.0, max_side / max(page.rect.width, page.rect.height))
+            pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale),
+                                  colorspace=pymupdf.csRGB, alpha=False)
+            from PIL import Image
+            img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+            # 文本层词框是 PDF 点坐标，乘缩放换成图像像素坐标，坐标系才一致
+            words = _words_from_text_layer(page)
+            if words:
+                pairs = [(t, (b[0] * scale, b[1] * scale, b[2] * scale, b[3] * scale))
+                         for t, b in words]
+                return img, pairs
+    except Exception:
+        pass
+    # 无文本层：用 OCR 的词框（已是图像像素坐标）
+    try:
+        img, pairs = rapid_locate_words(pdf_path, dpi=dpi, max_side=max_side,
+                                        page_index=page_index)
+        return img, pairs
+    except Exception:
+        return None, []
+
+
+def capture_economic_images(pdf_path: str | Path, dpi: int = 300,
+                            max_side: int = 3600) -> dict[str, bytes]:
+    """截四个复核字段原图：合同编码 / 合同名称 / 甲方 / 乙方。
+
+    返回 {字段名: PNG 字节}。乙方含第 1 页「对方单位」与第 2 页「乙方：」两处，
+    纵向拼接供人工校对。
+    """
+    p = Path(pdf_path)
+    imgs: dict[str, bytes] = {}
+    try:
+        img0, pairs0 = _page_pairs(p, 0, dpi, max_side)
+        if img0 is not None and pairs0:
+            specs = {
+                "合同编码": (CODE_LABELS, CODE_STOPS),
+                "合同名称": (NAME_LABELS, NAME_STOPS),
+                "甲方": (NAME_LABELS, NAME_STOPS),  # 占位，甲方走第2页
+            }
+            for field in ("合同编码", "合同名称"):
+                labels, stops = specs[field]
+                box = _row_value_box(pairs0, labels, stops)
+                data = _crop_image(img0, box)
+                if data:
+                    imgs[field] = data
+
+        # 甲方：第 2 页正文「甲方：」行（固定值来源）
+        img1, pairs1 = _page_pairs(p, 1, dpi, max_side)
+        party_a_box = None
+        party_b_box = None
+        if img1 is not None and pairs1:
+            for t, b in pairs1:
+                n = _norm_label(t)
+                if n.startswith("甲方") and party_a_box is None:
+                    party_a_box = b
+                if n.startswith("乙方") and party_b_box is None:
+                    party_b_box = b
+            if party_a_box is not None:
+                # 第2页词框是「甲方：国家自然科学基金委员会机关服务中心」整行，
+                # 直接截整个词框（含标签+值）；若文本层把标签与值拆成两个框，
+                # 则取标签右边界起的值区。
+                a_text = next((t for t, b in pairs1 if b == party_a_box), "")
+                if "基金" in a_text or "服务中心" in a_text or len(_norm_label(a_text)) > 10:
+                    data = _crop_image(img1, party_a_box, pad_x=6, pad_y=6)
+                else:
+                    data = _crop_image(img1, (party_a_box[2] - 4, party_a_box[1],
+                                              party_a_box[2] + max(420.0, img1.size[0] * 0.6),
+                                              party_a_box[3]))
+                if data:
+                    imgs["甲方"] = data
+
+        # 乙方：第 1 页「对方单位」值区 + 第 2 页「乙方：」行（拼接校对）
+        crops = []
+        if img0 is not None and pairs0:
+            box = _row_value_box(pairs0, PARTY_LABELS, PARTY_STOPS)
+            data = _crop_image(img0, box)
+            if data:
+                crops.append(data)
+        if img1 is not None and party_b_box is not None:
+            b_text = next((t for t, b in pairs1 if b == party_b_box), "")
+            if "公司" in b_text or "中心" in b_text or len(_norm_label(b_text)) > 10:
+                data = _crop_image(img1, party_b_box, pad_x=6, pad_y=6)
+            else:
+                data = _crop_image(img1, (party_b_box[2] - 4, party_b_box[1],
+                                          party_b_box[2] + max(420.0, img1.size[1] * 0.6),
+                                          party_b_box[3]))
+            if data:
+                crops.append(data)
+        if crops:
+            try:
+                from io import BytesIO
+                from PIL import Image
+                parts = [Image.open(BytesIO(c)).convert("RGB") for c in crops]
+                width = max(x.width for x in parts)
+                height = sum(x.height for x in parts) + 6 * (len(parts) - 1)
+                merged = Image.new("RGB", (width, height), (255, 255, 255))
+                y = 0
+                for part in parts:
+                    merged.paste(part, (0, y))
+                    y += part.height + 6
+                buf = BytesIO()
+                merged.save(buf, format="PNG")
+                imgs["乙方"] = buf.getvalue()
+            except Exception:
+                imgs["乙方"] = crops[0]
+    except Exception:
+        pass
+    return imgs

@@ -15,6 +15,8 @@
 
 # 真实样本与真实校准期望值：仅保留在本机，禁止上传
 /samples/user/
+/samples/经济类合同/
+/samples/经济类合同.zip
 /tests/samples/user_contract_pdfs/
 /tests/scanned_expect.json
 

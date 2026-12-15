@@ -105,7 +105,7 @@ class SummaryTests(unittest.TestCase):
             out = write_economic_summary(d, results, records=recs)
             self.assertEqual(out.name, "汇总表.xlsx")
             wb = load_workbook(out)
-            ws = wb["Sheet1"]
+            ws = wb.active
             rows = list(ws.iter_rows(values_only=True))
             self.assertEqual(list(rows[0]), ECONOMIC_HEADER)
             self.assertEqual(len(rows[0]), 10)
@@ -190,7 +190,7 @@ if __name__ == "__main__":
 
 @unittest.skipUnless(SAMPLES.is_dir() and any(SAMPLES.glob("*.pdf")), "缺少经济合同样本")
 class OneClickWorkerTests(unittest.TestCase):
-    """V1.8.2：主界面「经济合同一键处理」后台流程（worker 单测）。"""
+    """V1.8.3：经济合同一键处理 worker（识别→直接改名→汇总表，无复核表）。"""
 
     def test_economic_worker_renames_and_writes_summary(self):
         import queue
@@ -227,11 +227,11 @@ class OneClickWorkerTests(unittest.TestCase):
             self.assertFalse(errors, errors[:1])
             self.assertEqual(len(done), 1)
 
+            # 一键处理：直接用识别值改名，导出汇总表，不生成复核表
             self.assertTrue((d / "26-HT-131 草坪更换工程施工合同.pdf").exists())
             self.assertTrue((d / "26-HT-26 院内集水坑修复工程施工合同.pdf").exists())
             self.assertTrue((d / "26-HT-14 行政楼地下一层污水坑及活动室维修改造工程合同.pdf").exists())
             self.assertFalse((d / "a0031.pdf").exists())
-
             ws = load_workbook(d / "汇总表.xlsx").worksheets[0]
             rows = list(ws.iter_rows(values_only=True))
             self.assertEqual(list(rows[0]), ECONOMIC_HEADER)

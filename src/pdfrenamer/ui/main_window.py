@@ -19,7 +19,8 @@ from .. import __version__
 from ..config import appdata_dir, load_config, resource_path, save_config
 from ..engine import ExtractEngine, list_pdfs, check_same_parent, normalize_pdf_paths
 from ..excel import (ExcelBusyError, ExcelWriter, load_rows_from_log, recover_rows,
-                     result_col_name, write_economic_summary)
+                     result_col_name, write_economic_summary, write_economic_review)
+from ..economic import ECONOMIC_IMAGE_FIELDS
 from ..extractor import available_backends
 from ..models import (DOC_NOT_CONTRACT, DOC_OK, DOC_PARTIAL, ExtractResult, FieldResult,
                       SKIP_DOC_STATUSES, ST_MANUAL, ST_MISSING, ST_HEURISTIC, ST_OK)
@@ -305,7 +306,7 @@ class MainWindow:
         self.btn_undo.pack(side="left", padx=4)
         self.btn_recover = ttk.Button(bottom, text="恢复", command=self._on_recover)
         self.btn_recover.pack(side="left", padx=4)
-        # V1.8.2：经济类合同专用一键处理按钮（识别 → 改名 → 汇总表.xlsx），与当前模式无关
+        # V1.8.3：经济合同一键处理——跳过复核表，直接用识别字段改名+导出汇总表
         self.btn_econ = ttk.Button(bottom, text="经济合同一键处理",
                                    command=self._on_economic_run,
                                    style="Accent.TButton")
@@ -552,11 +553,12 @@ class MainWindow:
             self.btn_econ.config(state=state)
         self.btn_exec.config(state="disabled" if busy else ("normal" if self.preview_data else "disabled"))
 
-    # ------------------------------------------------------------------ 经济合同一键处理
+    # ------------------------------------------------------------------ 经济合同扫描（兼容保留，主界面无独立入口）
     def _on_economic_run(self):
-        """V1.8.2：不切换界面模式，直接按经济类合同要求处理当前目录的 PDF。
+        """V1.8.3：不切换界面模式，按经济类合同要求扫描并导出「复核表.xlsx」。
 
-        一键完成：识别首页三字段+页数 → 按「编码 名称」改名 → 写《汇总表.xlsx》。
+        两阶段第一步：识别首页三字段+页数 + 四字段原图 → 出复核表；
+        人工复核后用「② 按复核表改名」完成改名与《汇总表.xlsx》。
         """
         if self.busy:
             return
@@ -576,11 +578,12 @@ class MainWindow:
             return
         if not messagebox.askyesno(
                 "经济合同一键处理",
-                f"将处理 {len(files)} 个 PDF：\n"
+                f"将直接处理 {len(files)} 个 PDF：\n"
                 "① 识别首页「合同名称 / 对方单位 / 中心合同编码」与页数；\n"
-                "② 按「中心合同编码 合同名称」重命名；\n"
-                "③ 生成《汇总表.xlsx》（按编码升序、件号从 1，含文件名列）。\n\n"
-                "改名可撤销。确认开始？", parent=self.root):
+                "② 按「中心合同编码 合同名称」重命名（不做人工复核）；\n"
+                "③ 生成《汇总表.xlsx》（按编码升序、件号从 1）。\n\n"
+                "此流程跳过复核表、直接用识别结果改名，改错可撤销。确认开始？",
+                parent=self.root):
             return
         try:
             snap = self._snapshot(d)
@@ -595,6 +598,7 @@ class MainWindow:
                          args=(d, files, snap), daemon=True).start()
 
     def _economic_worker(self, directory, files, snap):
+        """经济合同一键处理：识别 → 直接用识别字段改名 → 导出汇总表（无复核表）。"""
         try:
             mc = deepcopy(MODES[MODE_ECONOMIC])
             engine = ExtractEngine(
@@ -627,8 +631,9 @@ class MainWindow:
             tail = ""
             try:
                 out = write_economic_summary(directory, results, records=records,
-                                             missing_value=snap["missing_value"])
-                tail = f"\n汇总表已更新：{out}"
+                                             missing_value=snap["missing_value"],
+                                             use_review=False)
+                tail = f"\n汇总表：{out}"
             except ExcelBusyError as exc:
                 tail = f"\n汇总表未写入：{exc}"
             except Exception as exc:
@@ -646,7 +651,7 @@ class MainWindow:
                     details.append(f"[失败] {rec.original}：{rec.reason or rec.status}")
             done = sum(1 for x in records if x.status in ("done", "unchanged"))
             bad = sum(1 for x in records if x.status in ("failed", "skipped"))
-            msg = (f"经济合同处理完成：成功 {done} 个，失败/跳过 {bad} 个{tail}\n\n"
+            msg = (f"经济合同一键处理完成：成功 {done} 个，失败/跳过 {bad} 个{tail}\n\n"
                    + "\n".join(details))
             self.q.put(("economic_done", msg))
         except Exception:
@@ -705,19 +710,25 @@ class MainWindow:
             names = [f["name"] for f in snap["mode_cfg"]["fields"] if f.get("enabled", True)]
             records = renamer.plan(results, directory)
 
-            # V1.8.0：经济类合同走「汇总表.xlsx」模板表，不写六字段复核表与截图
+            # V1.8.3：经济类合同走两阶段——扫描先出「复核表.xlsx」+ 四字段原图
             if snap["mode"] == MODE_ECONOMIC:
-                snap["image_fields"] = ()
+                snap["image_fields"] = ECONOMIC_IMAGE_FIELDS
                 snap["excel_busy"] = False
                 try:
-                    out = write_economic_summary(directory, results, records=records,
-                                                 missing_value=snap["missing_value"])
-                    self.q.put(("log", f"已生成汇总表：{out}（{len(results)} 行，按合同编码升序）"))
+                    from ..economic import capture_economic_images
+                    for r in results:
+                        try:
+                            r.field_images.update(capture_economic_images(r.path))
+                        except Exception:
+                            pass
+                    out = write_economic_review(
+                        directory, results, missing_value=snap["missing_value"])
+                    self.q.put(("log", f"已生成复核表：{out}（{len(results)} 行，请人工复核后改名）"))
                 except ExcelBusyError as exc:
                     snap["excel_busy"] = True
                     self.q.put(("log", str(exc)))
                 except Exception as exc:
-                    self.q.put(("log", f"汇总表写入失败：{type(exc).__name__}: {exc}"))
+                    self.q.put(("log", f"复核表写入失败：{type(exc).__name__}: {exc}"))
                 self.q.put(("preview", results, records,
                             renamer.unknown_placeholders(names), snap,
                             renamer.next_sequence))
@@ -983,11 +994,19 @@ class MainWindow:
         d = snap.get("output_dir") or self.dir_var.get().strip()
         xlsx = Path(d) / "信息汇总.xlsx"
         if snap.get("mode") == MODE_ECONOMIC:
+            eco_review = Path(d) / "复核表.xlsx"
+            if not eco_review.exists():
+                messagebox.showwarning(
+                    "找不到复核表",
+                    f"未找到经济合同复核表：\n{eco_review}\n\n请先点「经济合同扫描」导出复核表。",
+                    parent=self.root)
+                return
             if not messagebox.askyesno(
-                    "确认改名",
-                    f"将按「中心合同编码 合同名称」重命名 {len(records)} 个 PDF，\n"
-                    f"并刷新「汇总表.xlsx」（按合同编码升序，件号从 1 开始）。\n\n"
-                    "确认继续？", parent=self.root):
+                    "按复核表改名（经济合同）",
+                    f"将读取你复核后的《复核表.xlsx》，按「合同编码 + 合同名称」\n"
+                    f"重命名 {len(records)} 个 PDF，并生成《汇总表.xlsx》"
+                    "（按编码升序、件号从 1、字段分色）。\n\n"
+                    "确认已保存并关闭 Excel，继续改名？", parent=self.root):
                 return
         else:
             if not xlsx.exists():
@@ -1020,8 +1039,37 @@ class MainWindow:
                                  read_current_filenames, write_final_excel,
                                  FINAL_FILE_NAME)
 
-            # V1.8.0：经济类合同——直接按识别结果改名并刷新汇总表（无复核表环节）
+            # V1.8.3：经济类合同——读回「复核表.xlsx」复核值后再改名、出汇总表
             if snap.get("mode") == MODE_ECONOMIC:
+                from ..excel import read_economic_reviewed
+                from ..economic import ECONOMIC_REVIEW_NAME
+                reviewed = read_economic_reviewed(Path(directory) / ECONOMIC_REVIEW_NAME)
+                applied = 0
+                field_types = {f["name"]: str(f.get("type", "text"))
+                               for f in snap["mode_cfg"]["fields"]}
+                field_maxlen = {f["name"]: int(f.get("max_len", 0) or 0)
+                                for f in snap["mode_cfg"]["fields"]}
+                # 复核表字段 → results.fields 的来源字段
+                econ_src = {"合同编码": "中心合同编码", "合同名称": "合同名称",
+                            "乙方": "对方单位"}
+                for r in results:
+                    rv = reviewed.get(r.original_name, {})
+                    for fname, src in econ_src.items():
+                        raw = rv.get(fname, "")
+                        if not raw:
+                            continue
+                        ftype = field_types.get(src, "text")
+                        display = normalize_by_type(raw, ftype) or clean_value(raw)
+                        if not display:
+                            continue
+                        r.fields[src] = FieldResult(
+                            src, display,
+                            to_filename_value(display, ftype, field_maxlen.get(src, 0))
+                            or snap["missing_value"],
+                            ST_MANUAL, "人工复核")
+                        applied += 1
+                    # 复核后的页数也写回（若用户改过）
+                self.q.put(("log", f"已从经济合同复核表应用 {applied} 处人工修改"))
                 renamer = RenameEngine(snap["template"], snap["missing_value"], snap["max_len"],
                                        sequence_start=snap.get("sequence_counter", 1))
                 records = renamer.plan(results, directory)

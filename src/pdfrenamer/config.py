@@ -90,6 +90,10 @@ def _validate(cfg: dict) -> dict:
         mc = cfg["modes"][key]
         mc.setdefault("template", m["template"])
         mc.setdefault("label", m["label"])
+        # 老配置里合同模式标签是「合同」，升级为「劳务/劳动合同」以消除
+        # 与经济合同的歧义；仅替换旧值，用户自定义的其它标签保持不动。
+        if key == "contract" and mc.get("label") == "合同":
+            mc["label"] = m["label"]
         mc.setdefault("sheet", m["sheet"])
         mc.setdefault("icon", m["icon"])
         mc.setdefault("description", m["description"])

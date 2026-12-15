@@ -1057,20 +1057,247 @@ def write_final_excel(directory: str | Path, results: list, records: list,
 
 
 # ---------------------------------------------------------------------------
-# V1.8.0 经济类合同：汇总表.xlsx（模板九列，按合同编码升序，件号从 1 编号）
 # ---------------------------------------------------------------------------
-def write_economic_summary(directory: str | Path, results: list,
-                           *, records=None, missing_value: str = "未知") -> Path:
-    """把经济类合同的识别结果写入「汇总表.xlsx」（有模板则原地填表）。
+# V1.8.3 经济类合同两阶段工作流：复核表（复核表.xlsx）→ 复核 → 改名 → 汇总表
+# ---------------------------------------------------------------------------
+# V1.8.3：经济合同复核表列名——四字段的复核列加「（复核）」后缀、图片列「（识别结果）」
+_ECON_IMAGE_FIELDS = ("合同编码", "合同名称", "甲方", "乙方")
 
-    列固定：件号 / 文件名 / 合同编号 / 合同名称 / 甲方 / 乙方 / 丙方 / 日期 / 页数 / 备注。
-    - 件号从 1 开始，按中心合同编码里的序号从小到大排；
-    - 文件名 = 该 PDF 在目录里的名称（已改名则用改名后的名称）；
-    - 甲方固定为「国家自然科学基金委员会机关服务中心」；乙方 = 对方单位；
-    - 页数 = PDF 实际页数；丙方、日期、备注留空。
+
+def _econ_review_col(field_name: str) -> str:
+    return field_name + RESULT_COL_SUFFIX      # 字段名（复核）
+
+
+def _econ_image_col(field_name: str) -> str:
+    return field_name + IMAGE_COL_SUFFIX       # 字段名（识别结果）
+
+
+# 复核表可见列（严格按需求顺序）；四字段各展开「（复核）+（识别结果）图片」两列。
+ECONOMIC_REVIEW_COLS = ["件号", "新文件名"]
+for _f in _ECON_IMAGE_FIELDS:
+    ECONOMIC_REVIEW_COLS.extend([_econ_review_col(_f), _econ_image_col(_f)])
+ECONOMIC_REVIEW_COLS.extend(["丙方", "日期", "页数", "备注"])
+
+# 隐藏在最后一列的匹配键（改名字段名会变，用原文件名做锚点）
+_ECON_KEY_COL = "原文件名"
+# 经济合同四字段在 results.fields 里的来源字段名
+_ECON_FIELD_SOURCE = {
+    "合同编码": "中心合同编码",
+    "合同名称": "合同名称",
+    "甲方": "__fixed_party_a__",
+    "乙方": "对方单位",
+}
+# 复核表表头分色：字段复核列绿、图片列浅蓝、其它灰蓝
+_ECON_FILL_REVIEW = PatternFill("solid", fgColor="E2EFDA")
+_ECON_FILL_IMAGE = PatternFill("solid", fgColor="DDEBF7")
+_ECON_FILL_PLAIN = PatternFill("solid", fgColor="F2F2F2")
+
+
+def _econ_field_value(r, field_name: str, missing_value: str) -> str:
+    """从经济合同结果取一个复核字段的值。"""
+    from .economic import ECONOMIC_PARTY_A
+    src = _ECON_FIELD_SOURCE[field_name]
+    if src == "__fixed_party_a__":
+        return ECONOMIC_PARTY_A
+    fr = r.fields.get(src) if hasattr(r, "fields") else None
+    return (fr.value if fr is not None and not fr.is_missing else "") or ""
+
+
+def write_economic_review(directory: str | Path, results: list,
+                          *, missing_value: str = "未知") -> Path:
+    """扫描阶段输出经济合同复核表「复核表.xlsx」。
+
+    每份 PDF 一行：件号（按编码升序）、识别字段值 + 四字段原图、
+    页数 = PDF 实际页数；丙方/日期/备注留空。原文件名做隐藏匹配列。
+    """
+    from .economic import (ECONOMIC_REVIEW_NAME, ECONOMIC_SHEET,
+                           economic_sort_key)
+    d = Path(directory)
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / ECONOMIC_REVIEW_NAME
+
+    ordered = sorted(results or (), key=economic_sort_key)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = ECONOMIC_SHEET
+    header = ECONOMIC_REVIEW_COLS + [_ECON_KEY_COL]
+    ws.append(header)
+
+    for i, r in enumerate(ordered, 1):
+        # 新文件名先用识别的「编码 名称」预填（用户改复核列后，改名时再按复核值重算）
+        code_val = _econ_field_value(r, "合同编码", missing_value)
+        name_val = _econ_field_value(r, "合同名称", missing_value)
+        proposed = f"{code_val} {name_val}".strip() if (code_val or name_val) else ""
+        values = {
+            "件号": i,
+            "新文件名": proposed + ".pdf" if proposed else "",
+            "丙方": "", "日期": "", "备注": "",
+            "页数": "",
+        }
+        # 四字段复核值（列名为「字段名（复核）」）
+        for f in _ECON_IMAGE_FIELDS:
+            values[_econ_review_col(f)] = _econ_field_value(r, f, missing_value)
+        # 页数直接取 PDF 页数字段
+        pages_fr = getattr(r, "fields", {}).get("页数")
+        if pages_fr is not None and not pages_fr.is_missing:
+            values["页数"] = pages_fr.value
+        row = []
+        for col in ECONOMIC_REVIEW_COLS:
+            row.append(values.get(col, ""))
+        row.append(getattr(r, "original_name", ""))
+        ws.append(row)
+        # 图片写入对应图片列：统一缩放到单元格宽度内，禁止覆盖相邻字段
+        excel_row = i + 1
+        for f in _ECON_IMAGE_FIELDS:
+            img = (getattr(r, "field_images", {}) or {}).get(f)
+            if not img:
+                continue
+            try:
+                from io import BytesIO
+                from PIL import Image as PILImage
+                from openpyxl.drawing.image import Image as XLImage
+                pil = PILImage.open(BytesIO(img))
+                # 关键：不缩小图片像素数据（保留 DPI300 高分辨率），只设置
+                # Excel 里的显示尺寸，放大查看仍清晰。显示宽高控制在列宽行高内，
+                # 不覆盖相邻字段。
+                max_w, max_h = 195, 100
+                ratio = min(max_w / pil.width, max_h / pil.height, 1.0)
+                show_w, show_h = max(1, int(pil.width * ratio)), max(1, int(pil.height * ratio))
+                xim = XLImage(BytesIO(img))
+                xim.width, xim.height = show_w, show_h
+                img_col = ECONOMIC_REVIEW_COLS.index(_econ_image_col(f)) + 1
+                ws.add_image(xim, f"{get_column_letter(img_col)}{excel_row}")
+            except Exception:
+                pass
+
+    _style_economic_review(ws)
+    try:
+        wb.save(path)
+    finally:
+        wb.close()
+    return path
+
+
+def _style_economic_review(ws) -> None:
+    """复核表样式：表头分色、列宽自适应、行高给足图片、隐藏匹配列。"""
+    from openpyxl.utils import get_column_letter
+    for c in ws[1]:
+        name = _cell_text(c)
+        c.font = Font(bold=True)
+        if name.endswith(IMAGE_COL_SUFFIX):
+            c.fill = _ECON_FILL_IMAGE
+        elif name.endswith(RESULT_COL_SUFFIX):
+            c.fill = _ECON_FILL_REVIEW
+        else:
+            c.fill = _ECON_FILL_PLAIN
+        c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    ws.row_dimensions[1].height = 26
+    ws.freeze_panes = "A2"
+    widths = {"件号": 7, "新文件名": 42, "丙方": 12, "日期": 12, "页数": 8, "备注": 16}
+    # 复核列宽按字段给足，图片列固定窄宽（图已缩放到列内，不会覆盖其它字段）
+    field_widths = {_econ_review_col("合同编码"): 16, _econ_review_col("合同名称"): 36,
+                    _econ_review_col("甲方"): 34, _econ_review_col("乙方"): 34}
+    for idx, col in enumerate(ECONOMIC_REVIEW_COLS, 1):
+        if col.endswith(IMAGE_COL_SUFFIX):
+            width = 28
+        else:
+            width = widths.get(col) or field_widths.get(col, 14)
+        ws.column_dimensions[get_column_letter(idx)].width = width
+    # 匹配列隐藏
+    ws.column_dimensions[get_column_letter(len(ECONOMIC_REVIEW_COLS) + 1)].hidden = True
+    for r in range(2, ws.max_row + 1):
+        ws.row_dimensions[r].height = 82   # 图片显示高 ≤100px≈75pt，留余量
+        for c in ws[r]:
+            c.alignment = Alignment(vertical="center", wrap_text=True)
+
+
+def read_economic_reviewed(path: str | Path) -> dict[str, dict]:
+    """读回经济合同复核表，返回 {原文件名: {字段: 值}}。
+
+    键为隐藏的「原文件名」列；四字段取复核列（非图片列）。
+    """
+    from openpyxl import load_workbook
+    p = Path(path)
+    out: dict[str, dict] = {}
+    if not p.exists():
+        return out
+    try:
+        wb = load_workbook(p, read_only=True, data_only=True)
+        try:
+            ws = wb.active
+            rows = ws.iter_rows(values_only=True)
+            header = [str(c).strip() if c is not None else "" for c in next(rows)]
+            if _ECON_KEY_COL not in header:
+                return out
+            def text(v):
+                if v is None:
+                    return ""
+                if hasattr(v, "strftime"):
+                    try:
+                        return v.strftime("%Y-%m-%d")
+                    except Exception:
+                        return str(v)
+                return str(v).strip()
+            ki = header.index(_ECON_KEY_COL)
+            # 兼容两种列名：新版「字段名（复核）」与旧版「字段名」
+            fi = {}
+            for f in _ECON_IMAGE_FIELDS:
+                col = _econ_review_col(f)
+                if col in header:
+                    fi[f] = header.index(col)
+                elif f in header:
+                    fi[f] = header.index(f)
+            ni = header.index("新文件名") if "新文件名" in header else None
+            for row in rows:
+                if ki >= len(row):
+                    continue
+                key = text(row[ki])
+                if not key:
+                    continue
+                vals = {f: text(row[i]) if i < len(row) else "" for f, i in fi.items()}
+                if ni is not None and ni < len(row):
+                    vals["新文件名"] = text(row[ni])
+                out[key] = vals
+            return out
+        finally:
+            wb.close()
+    except Exception:
+        return out
+
+
+# V1.8.3 经济类合同最终表：汇总表.xlsx
+# ---------------------------------------------------------------------------
+_ECON_FINAL_FILLS = {
+    "件号": PatternFill("solid", fgColor="D9E2F3"),
+    "文件名": PatternFill("solid", fgColor="E2EFDA"),
+    "合同编号": PatternFill("solid", fgColor="FCE4D6"),
+    "合同名称": PatternFill("solid", fgColor="FFF2CC"),
+    "甲方": PatternFill("solid", fgColor="E4DFEC"),
+    "乙方": PatternFill("solid", fgColor="DDEBF7"),
+    "丙方": PatternFill("solid", fgColor="F2F2F2"),
+    "日期": PatternFill("solid", fgColor="F2F2F2"),
+    "页数": PatternFill("solid", fgColor="D9E2F3"),
+    "备注": PatternFill("solid", fgColor="F2F2F2"),
+}
+
+
+def write_economic_summary(directory: str | Path, results: list,
+                           *, records=None, missing_value: str = "未知",
+                           use_review: bool = True) -> Path:
+    """改名后写最终表「汇总表.xlsx」。
+
+    use_review=True（默认，两阶段）：以复核表为权威源；
+    use_review=False（一键处理）：跳过复核表，直接用识别字段值。
+
+    列：件号 / 文件名 / 合同编号 / 合同名称 / 甲方 / 乙方 / 丙方 / 日期 / 页数 / 备注。
+    - 合同编码/合同名称/乙方 取复核表复核列（人改过的值）；无复核表时回落识别值；
+    - 件号从 1 开始，按合同编码序号升序重排；
+    - 文件名取改名后的实际名称；甲方固定；页数 = PDF 实际页数；丙方/日期/备注空；
+    - 表头统一同色，列宽自适应。
     """
     from .economic import (ECONOMIC_FILE_NAME, ECONOMIC_HEADER,
-                           ECONOMIC_PARTY_A, economic_sort_key)
+                           ECONOMIC_PARTY_A, ECONOMIC_SHEET, ECONOMIC_REVIEW_NAME,
+                           economic_sort_key)
     d = Path(directory)
     d.mkdir(parents=True, exist_ok=True)
     path = d / ECONOMIC_FILE_NAME
@@ -1083,6 +1310,9 @@ def write_economic_summary(directory: str | Path, results: list,
         if new_name and status in ("planned", "done", "unchanged"):
             name_map[str(getattr(rec, "original", ""))] = new_name
 
+    # 复核表为权威源（一键处理时跳过，直接用识别值）
+    reviewed = read_economic_reviewed(d / ECONOMIC_REVIEW_NAME) if use_review else {}
+
     rows = []
     for r in results or ():
         if getattr(r, "doc_status", "") in SKIP_DOC_STATUSES:
@@ -1090,32 +1320,41 @@ def write_economic_summary(directory: str | Path, results: list,
         def val(name: str, r=r) -> str:
             fr = r.fields.get(name)
             return fr.value if fr is not None and not fr.is_missing else ""
-        fname = name_map.get(r.original_name, r.original_name)
-        rows.append((r, fname, val("中心合同编码"), val("合同名称"), val("对方单位"),
-                     val("页数")))
+        original = getattr(r, "original_name", "")
+        rv = reviewed.get(original, {})
+        code = rv.get("合同编码") or val("中心合同编码")
+        name = rv.get("合同名称") or val("合同名称")
+        party = rv.get("乙方") or val("对方单位")
+        fname = name_map.get(original, rv.get("新文件名") or original)
+        pages = val("页数")
+        # 让排序键用复核后的编码：伪造一个带 fields 的对象
+        class _R:
+            fields = {"中心合同编码": type("F", (), {
+                "value": code, "is_missing": not bool(code)})()}
+        rows.append((_R(), fname, code, name, party, pages))
     rows.sort(key=lambda x: economic_sort_key(x[0]))
 
     if path.exists():
         try:
             wb = load_workbook(path)
             ws = wb.worksheets[0]
+            # 清空旧行，保留工作簿里的其它 sheet 与名称（用户模板）
             if ws.max_row > 1:
                 ws.delete_rows(2, ws.max_row - 1)
         except Exception:
             wb = Workbook()
             ws = wb.active
-            ws.title = "Sheet1"
+            ws.title = ECONOMIC_SHEET
     else:
         wb = Workbook()
         ws = wb.active
-        ws.title = "Sheet1"
-
+        ws.title = ECONOMIC_SHEET
     for c, v in enumerate(ECONOMIC_HEADER, 1):
         cell = ws.cell(row=1, column=c, value=v)
         cell.font = Font(bold=True)
-        cell.fill = _HEADER_FILL
+        cell.fill = _HEADER_FILL   # v1.8.3：汇总表表头统一同色
         cell.alignment = Alignment(horizontal="center", vertical="center")
-    ws.row_dimensions[1].height = 22
+    ws.row_dimensions[1].height = 24
     ws.freeze_panes = "A2"
 
     for i, (_r, fname, code, name, party, pages) in enumerate(rows, 1):
@@ -1128,7 +1367,7 @@ def write_economic_summary(directory: str | Path, results: list,
                 vertical="center", wrap_text=False)
 
     widths = {"件号": 7, "文件名": 46, "合同编号": 15, "合同名称": 44,
-              "甲方": 34, "乙方": 36, "丙方": 12, "日期": 12, "页数": 8, "备注": 16}
+              "甲方": 36, "乙方": 36, "丙方": 12, "日期": 12, "页数": 8, "备注": 16}
     for idx, h in enumerate(ECONOMIC_HEADER, 1):
         ws.column_dimensions[get_column_letter(idx)].width = widths.get(h, 14)
 

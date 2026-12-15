@@ -179,8 +179,10 @@ class PipelineTests(unittest.TestCase):
         # V1.1.1：末尾「PDF 类型」标签列 + 类型配色，A 列「模式」保持兼容
         headers = [c.value for c in ws[1]]
         self.assertEqual(headers[-1], "PDF 类型")
-        self.assertEqual(ws.cell(row=2, column=len(headers)).value, "合同")
-        self.assertEqual(ws["A2"].value, "合同")
+        from pdfrenamer.presets import MODES
+        expected_label = MODES["contract"]["label"]
+        self.assertEqual(ws.cell(row=2, column=len(headers)).value, expected_label)
+        self.assertEqual(ws["A2"].value, expected_label)
         self.assertIsNotNone(ws.cell(row=2, column=len(headers)).fill.fgColor.rgb)
         wb.close()
         # 非法字符不出现

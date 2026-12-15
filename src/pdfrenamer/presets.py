@@ -140,7 +140,7 @@ MODES: dict[str, dict] = {
         "fields": PAPER_FIELDS,
     },
     MODE_CONTRACT: {
-        "label": "合同",
+        "label": "劳务/劳动合同",
         "icon": "📃",
         "description": "劳动合同/劳务合同：类型、乙方、身份证、期限、签订日期、用工部门",
         "template": "{合同类型}_{签订年份}_{序号}_{乙方}",
