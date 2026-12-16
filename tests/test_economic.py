@@ -45,6 +45,13 @@ class CodeNormTests(unittest.TestCase):
         self.assertEqual(normalize_contract_code("26HT131"), "26-HT-131")
         self.assertEqual(normalize_contract_code("26-HTT-2O"), "26-HT-20")
         self.assertEqual(normalize_contract_code("乱码"), "")
+        # 年份恒为 26：OCR 把「26」认成 11 / 2G / 99 等一律强制回 26
+        self.assertEqual(normalize_contract_code("11-HT-14"), "26-HT-14")
+        self.assertEqual(normalize_contract_code("11-HHT-131"), "26-HT-131")
+        self.assertEqual(normalize_contract_code("2G-HT-26"), "26-HT-26")
+        self.assertEqual(normalize_contract_code("16-HT-l3l"), "26-HT-131")
+        self.assertEqual(normalize_contract_code("99-HT-O8"), "26-HT-8")
+        self.assertEqual(normalize_contract_code("2026-HT-12"), "26-HT-12")
 
 
 class RowValueTests(unittest.TestCase):

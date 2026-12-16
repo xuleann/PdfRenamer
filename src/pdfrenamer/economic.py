@@ -137,11 +137,21 @@ def _norm_code_num(text: str) -> str:
     return str(int(fixed))  # 去掉前导 0
 
 
-def normalize_contract_code(raw: str) -> str:
-    """把手写/OCR 得到的中心合同编码归一到 ``YY-HT-N`` 形式；失败返回空串。
+# 编码年份固定为 26（合同编号一律 26-HT-N），不信任 OCR 识别的年份：
+# 手写「26」常被认成 11 / 2G / 26 之外的任意两位数字，一律丢弃并强制 26。
+_CONTRACT_YEAR = "26"
+# 正则：直接定位「HT 字母段 + 末尾数字段」，年份不参与匹配（避免年份误读影响）
+_HT_NUM_RE = re.compile(
+    rf"[Hh][TtI7l]{{1,3}}[^0-9A-Za-z]*([{_DIGIT_CHARS}]{{1,4}})")
 
-    例：``26-HHT-131`` → ``26-HT-131``；``26 HT 14`` → ``26-HT-14``；
-        ``26一HT一l3l`` → ``26-HT-131``；``26-HT-O8`` → ``26-HT-8``。
+
+def normalize_contract_code(raw: str) -> str:
+    """把手写/OCR 得到的中心合同编码归一到固定的 ``26-HT-N`` 形式；失败返回空串。
+
+    编码年份恒为 26，只有末尾序号 N 变化；OCR 把年份认成 11/2G 等一律强制为 26。
+
+    例：``26-HHT-131`` → ``26-HT-131``；``11-HT-14`` → ``26-HT-14``；
+        ``26一HT一l3l`` → ``26-HT-131``；``2G-HT-O8`` → ``26-HT-8``。
     """
     s = str(raw or "").upper()
     # 统一各类横杠/连接符/全角字符
@@ -150,14 +160,21 @@ def normalize_contract_code(raw: str) -> str:
     s = re.sub(r"\s+", "", s)
     s = s.replace("：", "-").replace(":", "-")
 
-    for pattern in (_CODE_RE, _CODE_LOOSE_RE, _CODE_ANY_RE):
+    # 主策略：找 HT 字母段后紧跟的数字段（年份完全不参与，年份认错也不影响）
+    m = _HT_NUM_RE.search(s)
+    if m:
+        num = _norm_code_num(m.group(1))
+        if num:
+            return f"{_CONTRACT_YEAR}-HT-{num}"
+
+    # 退化：HT 整个被认没/认歪，只能用「两位年份 + 数字段」兜底；年份仍强制 26
+    for pattern in (_CODE_LOOSE_RE, _CODE_ANY_RE):
         m = pattern.search(s)
         if not m:
             continue
-        year = m.group(1)
         num = _norm_code_num(m.group(2))
         if num:
-            return f"{year}-HT-{num}"
+            return f"{_CONTRACT_YEAR}-HT-{num}"
     return ""
 
 
