@@ -18,6 +18,8 @@
 from __future__ import annotations
 
 import re
+import unicodedata
+from difflib import SequenceMatcher
 from pathlib import Path
 
 # 甲方固定填写值（技术要求指定）
@@ -48,16 +50,34 @@ def _overlap(a1: float, a2: float, b1: float, b2: float) -> float:
     return max(0.0, min(a2, b2) - max(a1, b1))
 
 
+def _sim_label(a: str, b: str) -> bool:
+    """两个标签文本是否高度相似（容纳 OCR 个别字误识，如 码→号）。"""
+    if not a or not b or a == b:
+        return a == b
+    if len(a) < 3 or len(b) < 3 or abs(len(a) - len(b)) > 2:
+        return False
+    return SequenceMatcher(None, a, b).ratio() >= 0.75
+
+
+def _match_label(text: str, want: str) -> bool:
+    """标签匹配：精确 → 包含 → 高相似度容错。"""
+    n = _norm_label(text)
+    if not n:
+        return False
+    if n == want or want in n or (len(n) >= 3 and n in want):
+        return True
+    return _sim_label(n, want)
+
+
 def _find_label(pairs, labels):
-    """在词框列表中找标签：先精确，再包含。"""
+    """在词框列表中找标签：先精确，再包含/高相似度容错。"""
     for want in labels:
         for t, b in pairs:
             if _norm_label(t) == want:
                 return b
     for want in labels:
         for t, b in pairs:
-            n = _norm_label(t)
-            if want in n or (len(n) >= 3 and n in want):
+            if _match_label(t, want):
                 return b
     return None
 
@@ -86,8 +106,7 @@ def _row_value(pairs, labels, stops) -> str:
     # 找到右侧第一个列标签（如「文本页数」）作为截断边界
     limit = None
     for t, b in band:
-        n = _norm_label(t)
-        if any(n == s or s in n for s in stop_set):
+        if any(_match_label(t, s) for s in stop_set):
             if limit is None or b[0] < limit:
                 limit = b[0]
     vals = [(t, b) for t, b in band
@@ -118,9 +137,13 @@ _OCR_DIGIT_FIX = str.maketrans({
 })
 # 末尾数字段允许的字符（数字 + 上表所有可能被误读成数字的字母）
 _DIGIT_CHARS = r"0-9OQoDIlLlZzSsGgCcTtBbEeAaQq"
-# 主正则：两位年份 + 分隔符 + H/T 字母段（容错 H 后 1~3 个 T/I/7）+ 分隔符 + 数字段
+# 主正则：两位年份 + 分隔符 + H/T 字母段（容错 H 后 1~3 个 T/I/7/l/丁）+ 分隔符 + 数字段
+# 注意：数字 1 单独作为「T 被认成 1」的分支，不能混进字母类里，
+#       否则「26HT131」会把 T 后面的首位数字 1 也吃进字母段（误得 31）。
+_HT_CHARS = r"TtI7l丁丨"
+_HT_SEG = rf"(?:[{_HT_CHARS}]{{1,3}}|1{{1,2}})"
 _CODE_RE = re.compile(
-    rf"(\d{{2}})[^0-9A-Za-z]*[Hh][TtI7l]{{1,3}}[^0-9A-Za-z]*([{_DIGIT_CHARS}]{{1,4}})")
+    rf"(\d{{2}})[^0-9A-Za-z]*[Hh]{_HT_SEG}[^0-9A-Za-z]*([{_DIGIT_CHARS}]{{1,4}})")
 # 退化正则一：HT 整个被认没/认歪，仅保留「两位年份 + 数字段」
 _CODE_LOOSE_RE = re.compile(rf"(\d{{2}})[^0-9]*[A-Za-z]{{0,4}}[^0-9]*([{_DIGIT_CHARS}]{{1,4}})")
 # 退化正则二：年份与数字之间夹任意字符（含纯数字连写）
@@ -141,8 +164,11 @@ def _norm_code_num(text: str) -> str:
 # 手写「26」常被认成 11 / 2G / 26 之外的任意两位数字，一律丢弃并强制 26。
 _CONTRACT_YEAR = "26"
 # 正则：直接定位「HT 字母段 + 末尾数字段」，年份不参与匹配（避免年份误读影响）
+# 注意把数字 1 也算进 T 的误读形态里：OCR 常把 HT 认成 H1（26-H1-33）。
 _HT_NUM_RE = re.compile(
-    rf"[Hh][TtI7l]{{1,3}}[^0-9A-Za-z]*([{_DIGIT_CHARS}]{{1,4}})")
+    rf"[Hh]{_HT_SEG}[^0-9A-Za-z]*([{_DIGIT_CHARS}]{{1,4}})")
+# 整页兜底用：只认「H + T 形字母」开头的编码，避免把任意数字误当编码
+_CODE_LINE_RE = _HT_NUM_RE
 
 
 def normalize_contract_code(raw: str) -> str:
@@ -153,7 +179,7 @@ def normalize_contract_code(raw: str) -> str:
     例：``26-HHT-131`` → ``26-HT-131``；``11-HT-14`` → ``26-HT-14``；
         ``26一HT一l3l`` → ``26-HT-131``；``2G-HT-O8`` → ``26-HT-8``。
     """
-    s = str(raw or "").upper()
+    s = unicodedata.normalize("NFKC", str(raw or "")).upper()
     # 统一各类横杠/连接符/全角字符
     for ch in ("—", "–", "－", "一", "_", "~", "·", "•", "／", "/"):
         s = s.replace(ch, "-")
@@ -176,6 +202,117 @@ def normalize_contract_code(raw: str) -> str:
         if num:
             return f"{_CONTRACT_YEAR}-HT-{num}"
     return ""
+
+
+# ---------------------------------------------------------------------------
+# V1.8.4 兜底：标签没认出来/手写框没落在同行时，整页扫描编码形态。
+# 只在常规字段定位失败时调用，正常文件零开销。
+# ---------------------------------------------------------------------------
+def _pairs_lines(pairs) -> list[str]:
+    """把词框按纵向位置聚成行，行内按 x 顺序拼接成文本。"""
+    items = []
+    for t, b in pairs or ():
+        txt = re.sub(r"\s+", "", str(t or ""))
+        if txt:
+            items.append((txt, b))
+    items.sort(key=lambda x: ((x[1][1] + x[1][3]) / 2.0, x[1][0]))
+    lines = []  # [中心y, 高度, [(x, 文本)...]]
+    for txt, b in items:
+        cy = (b[1] + b[3]) / 2.0
+        h = max(1.0, b[3] - b[1])
+        for ln in lines:
+            if abs(cy - ln[0]) <= 0.6 * max(h, ln[1]):
+                ln[2].append((b[0], txt))
+                ln[1] = max(ln[1], h)
+                break
+        else:
+            lines.append([cy, h, [(b[0], txt)]])
+    out = []
+    for _cy, _h, seq in lines:
+        seq.sort(key=lambda x: x[0])
+        out.append("".join(t for _, t in seq))
+    return out
+
+
+def _scan_code_from_text(text: str) -> str:
+    """从整页文本/行中兜底找编码。只认明确的 HT 形态，不认任意数字。"""
+    raw = unicodedata.normalize("NFKC", str(text or ""))
+    candidates = []
+    for ln in re.split(r"[\r\n]+", raw):
+        s = re.sub(r"\s+", "", ln)
+        if not s:
+            continue
+        m = _CODE_LINE_RE.search(s)
+        if not m:
+            continue
+        num = _norm_code_num(m.group(1))
+        if not num:
+            continue
+        code = f"{_CONTRACT_YEAR}-HT-{num}"
+        has_label = ("编码" in s) or ("编号" in s)
+        # 没有「编码」字样时，只接受短行（整行基本就是编码/表格行），避免误抓正文
+        if not has_label and len(s) > 30:
+            continue
+        candidates.append((0 if has_label else 1, len(s), code))
+    if not candidates:
+        return ""
+    candidates.sort()
+    return candidates[0][2]
+
+
+def _scan_code_from_pairs(pairs) -> str:
+    """从一页词框的行文本里兜底找编码。"""
+    lines = _pairs_lines(pairs)
+    if not lines:
+        return ""
+    return _scan_code_from_text("\n".join(lines))
+
+
+def _code_from_crop_ocr(pairs, img) -> str:
+    """定位「中心合同编码」右侧值区，局部裁剪放大后 OCR 兜底。
+
+    专攻整页 OCR 漏识/认糊的手写编码：即使值区没有识别出任何词框，
+    仍按标签位置裁出右侧区域高分辨率重认。
+    """
+    if img is None or not pairs:
+        return ""
+    try:
+        box = _row_value_box(pairs, CODE_LABELS, CODE_STOPS)
+    except Exception:
+        return ""
+    if not box:
+        return ""
+    try:
+        from PIL import Image, ImageOps
+        from .extractor.ocr_rapid import rapid_ocr_pil
+    except Exception:
+        return ""
+    try:
+        w, h = img.size
+        x0, y0, x1, y1 = [float(v) for v in box]
+        pad_x = max(14.0, (x1 - x0) * 0.12)
+        pad_y = max(10.0, (y1 - y0) * 0.45)
+        x0 = max(0, int(x0 - pad_x))
+        y0 = max(0, int(y0 - pad_y))
+        x1 = min(w, int(x1 + pad_x))
+        y1 = min(h, int(y1 + pad_y))
+        if x1 - x0 < 8 or y1 - y0 < 8:
+            return ""
+        crop = img.crop((x0, y0, x1, y1)).convert("L")
+        # 放大到足够高，手写细笔画更容易被识别
+        scale = max(1.0, min(3.0, 160.0 / max(1, crop.height)))
+        if scale > 1.05:
+            crop = crop.resize((int(crop.width * scale), int(crop.height * scale)),
+                               Image.LANCZOS)
+        crop = ImageOps.autocontrast(crop, cutoff=1).convert("RGB")
+        txt = rapid_ocr_pil(crop)
+    except Exception:
+        return ""
+    code = _scan_code_from_text(txt)
+    if not code:
+        # 裁剪区可能把编码拆成多行/多框，去掉换行再试一次
+        code = _scan_code_from_text(re.sub(r"\s+", "", txt))
+    return code
 
 
 def _words_from_text_layer(page) -> list:
@@ -205,29 +342,96 @@ def extract_economic(pdf_path: str | Path, *, dpi: int = 200,
         import pymupdf
         with pymupdf.open(str(p)) as doc:
             out["页数"] = str(doc.page_count)
-            pairs = _words_from_text_layer(doc.load_page(0)) if doc.page_count else []
+            text_pairs = _words_from_text_layer(doc.load_page(0)) if doc.page_count else []
     except Exception as exc:
         out["_doc_status"] = "error"
         out["_note"] = f"PDF 读取失败：{type(exc).__name__}: {exc}"
         return out
 
-    if not pairs:
-        try:
-            from .extractor.ocr_rapid import rapid_locate_words
-            _img, pairs = rapid_locate_words(p, dpi=dpi, max_side=max_side,
-                                             page_index=0)
-        except Exception:
-            pairs = []
+    candidates: list[dict] = []
+    any_pairs = False
+    raw_note = ""
 
-    if not pairs:
+    def try_pairs(pairs) -> bool:
+        """用一组词框试提取三字段；成功则记入候选。返回是否三项齐全。"""
+        nonlocal any_pairs, raw_note
+        if not pairs:
+            return False
+        any_pairs = True
+        name = _row_value(pairs, NAME_LABELS, NAME_STOPS)
+        party = _row_value(pairs, PARTY_LABELS, PARTY_STOPS)
+        raw = _row_value(pairs, CODE_LABELS, CODE_STOPS)
+        code = normalize_contract_code(raw)
+        if not code:
+            # 标签/同行取值失败：整页按行兜底找编码形态（如「26-H1-33」）
+            code = _scan_code_from_pairs(pairs)
+        if raw and not code and not raw_note:
+            raw_note = raw
+        if name or party or code:
+            candidates.append({"合同名称": name, "对方单位": party,
+                               "中心合同编码": code})
+        return bool(name and party and code)
+
+    complete = try_pairs(text_pairs)
+    ocr_attempts: list[tuple] = []
+
+    # 文本层为空/不全时用 OCR；第一遍仍缺字段则提高分辨率再试一遍。
+    # 兼容「扫描件带少量隐藏文本层」导致原先直接跳过 OCR 的情况。
+    if not complete:
+        from .extractor.ocr_rapid import rapid_locate_words
+        for od, om in ((dpi, max_side), (300, 2600)):
+            try:
+                _img, opairs = rapid_locate_words(p, dpi=od, max_side=om,
+                                                  page_index=0)
+            except Exception:
+                _img, opairs = None, []
+            if opairs and _img is not None:
+                ocr_attempts.append((opairs, _img))
+            if try_pairs(opairs):
+                complete = True
+                break
+
+    # 多候选取最完整的一份，其余候选只补缺失字段（不覆盖已识别值）
+    if candidates:
+        order = sorted(
+            candidates,
+            key=lambda c: (sum(bool(v) for v in c.values()),
+                           bool(c["中心合同编码"])),
+            reverse=True)
+        for key in ("合同名称", "对方单位", "中心合同编码"):
+            for cand in order:
+                if cand.get(key):
+                    out[key] = cand[key]
+                    break
+
+    # 仍缺编码：先按标签右侧值区局部放大 OCR（专攻漏识的手写编码），
+    # 再不行整页增强 OCR 文本兜底
+    if not out["中心合同编码"]:
+        for c_pairs, c_img in ocr_attempts:
+            code = _code_from_crop_ocr(c_pairs, c_img)
+            if code:
+                out["中心合同编码"] = code
+                any_pairs = True
+                break
+
+    if not out["中心合同编码"]:
+        try:
+            from .extractor.ocr_rapid import (rapid_available,
+                                              rapid_ocr_pdf_aggressive)
+            if rapid_available():
+                txt = rapid_ocr_pdf_aggressive(p, dpi=300, max_side=2600,
+                                               page_index=0)
+                code = _scan_code_from_text(txt)
+                if code:
+                    out["中心合同编码"] = code
+                    any_pairs = True
+        except Exception:
+            pass
+
+    if not any_pairs:
         out["_doc_status"] = "no_text_layer"
         out["_note"] = "首页无可识别文字（OCR 不可用或图片模糊）"
         return out
-
-    out["合同名称"] = _row_value(pairs, NAME_LABELS, NAME_STOPS)
-    out["对方单位"] = _row_value(pairs, PARTY_LABELS, PARTY_STOPS)
-    raw_code = _row_value(pairs, CODE_LABELS, CODE_STOPS)
-    out["中心合同编码"] = normalize_contract_code(raw_code)
 
     missing = [k for k in ("合同名称", "对方单位", "中心合同编码") if not out[k]]
     if not missing:
@@ -235,8 +439,8 @@ def extract_economic(pdf_path: str | Path, *, dpi: int = 200,
     else:
         out["_doc_status"] = "partial"
         out["_note"] = "未识别到：" + "、".join(missing)
-        if raw_code and not out["中心合同编码"]:
-            out["_note"] += f"（编码原文：{raw_code}）"
+        if raw_note and not out["中心合同编码"]:
+            out["_note"] += f"（编码原文：{raw_note}）"
     return out
 
 
@@ -295,7 +499,7 @@ def _row_value_box(pairs, labels, stops):
         band.append((t, b))
     limit = None
     for t, b in band:
-        if any(_norm_label(t) == s or s in _norm_label(t) for s in stop_set):
+        if any(_match_label(t, s) for s in stop_set):
             if limit is None or b[0] < limit:
                 limit = b[0]
     vals = [(t, b) for t, b in band if limit is None or b[0] < limit - 4]

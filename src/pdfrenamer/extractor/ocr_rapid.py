@@ -189,6 +189,20 @@ def _ocr_pil(engine, pil_img):
     return list(_txts_of(result) or ()), _boxes_of(result)
 
 
+def rapid_ocr_pil(pil_img) -> str:
+    """对内存中的 PIL 图像做整图 OCR，返回按行拼接的文本；失败/不可用返回 ''。"""
+    if not _HAS_RAPID:
+        return ""
+    engine = _get_engine()
+    if engine is None:
+        return ""
+    try:
+        txts, _boxes = _ocr_pil(engine, pil_img)
+        return "\n".join(str(t) for t in (txts or ()) if str(t).strip())
+    except Exception:  # pragma: no cover
+        return ""
+
+
 # ---------------------------------------------------------------------------
 # V1.6.4：页面方向自动检测与校正。
 # 有些扫描页整体被旋转 90/180/270°（横放倒置），直接 OCR 会认成乱码/竖排，

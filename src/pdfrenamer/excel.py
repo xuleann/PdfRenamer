@@ -1304,7 +1304,8 @@ def write_economic_summary(directory: str | Path, results: list,
       甲方固定；页数 = PDF 实际页数；丙方/日期/备注空；表头统一同色，列宽自适应。
     """
     from .economic import (ECONOMIC_FILE_NAME, ECONOMIC_HEADER,
-                           ECONOMIC_PARTY_A, ECONOMIC_SHEET, ECONOMIC_REVIEW_NAME)
+                           ECONOMIC_PARTY_A, ECONOMIC_SHEET, ECONOMIC_REVIEW_NAME,
+                           normalize_contract_code)
     d = Path(directory)
     d.mkdir(parents=True, exist_ok=True)
     path = d / ECONOMIC_FILE_NAME
@@ -1322,6 +1323,9 @@ def write_economic_summary(directory: str | Path, results: list,
         original = getattr(r, "original_name", "")
         rv = reviewed.get(original, {})
         code = rv.get("合同编码") or val("中心合同编码")
+        # 复核表/旧表里若残留 01-HT-6、11-HT-1 等旧年份或误识别形态，
+        # 导出汇总表时统一归一化为 26-HT-N（人工手改的合法值保持不变）。
+        code = normalize_contract_code(code) or code
         name = rv.get("合同名称") or val("合同名称")
         party = rv.get("乙方") or val("对方单位")
         # v1.8.4：全程不改名，文件名列用原文件名去掉扩展名（只要主名）

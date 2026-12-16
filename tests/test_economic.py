@@ -14,7 +14,9 @@ sys.path.insert(0, str(ROOT / "src"))
 from openpyxl import Workbook, load_workbook  # noqa: E402
 
 from pdfrenamer.economic import (ECONOMIC_HEADER, ECONOMIC_PARTY_A,  # noqa: E402
-                                 _row_value, normalize_contract_code)
+                                 _row_value, _scan_code_from_pairs,
+                                 _scan_code_from_text, extract_economic,
+                                 normalize_contract_code)
 from pdfrenamer.engine import ExtractEngine  # noqa: E402
 from pdfrenamer.excel import _econ_fname_sort_key  # noqa: E402
 from pdfrenamer.excel import write_economic_summary  # noqa: E402
@@ -52,6 +54,31 @@ class CodeNormTests(unittest.TestCase):
         self.assertEqual(normalize_contract_code("16-HT-l3l"), "26-HT-131")
         self.assertEqual(normalize_contract_code("99-HT-O8"), "26-HT-8")
         self.assertEqual(normalize_contract_code("2026-HT-12"), "26-HT-12")
+        # HT 被认成 H1（数字1）也要救回，且不能把序号首位 1 吃掉
+        self.assertEqual(normalize_contract_code("26-H1-33"), "26-HT-33")
+        self.assertEqual(normalize_contract_code("2G-H1-33"), "26-HT-33")
+        self.assertEqual(normalize_contract_code("26 HT 131"), "26-HT-131")
+        self.assertEqual(normalize_contract_code("２６－ＨＴ－１３１"), "26-HT-131")
+
+    def test_scan_code_fallback(self):
+        # 标签误识（码→号）仍能定位
+        pairs = [("中心合同编号", (10, 100, 120, 130)),
+                 ("26-H1-47", (150, 102, 220, 128)),
+                 ("合同存档", (240, 100, 320, 130))]
+        self.assertEqual(_row_value(pairs, ("中心合同编码",),
+                                    ("合同存档", "含审核附件", "份经办人")),
+                         "26-H1-47")
+        # 标签完全没认出来：整页行文本兜底仍找到编码
+        bare = [("26-H1-33", (110, 2, 200, 24)),
+                ("合同存档", (210, 0, 280, 20))]
+        self.assertEqual(_scan_code_from_pairs(bare), "26-HT-33")
+        self.assertEqual(_scan_code_from_text("中心合同编码 26-H1-33 合同存档 份"),
+                         "26-HT-33")
+        # 无关正文不误抓
+        self.assertEqual(_scan_code_from_text("这是一段没有编码的正文"), "")
+        self.assertEqual(
+            _scan_code_from_text("根据HT-2026年3月的情况，本公司这是一段很长的正文不会被误抓"),
+            "")
 
 
 class RowValueTests(unittest.TestCase):
@@ -69,6 +96,73 @@ class RowValueTests(unittest.TestCase):
                          "草坪更换工程施工合同")
         self.assertEqual(_row_value(pairs, ("对方单位",), ("拟盖章份数",)),
                          "上梅苑（北京）园林科技有限公司")
+
+
+class ExtractFallbackTests(unittest.TestCase):
+    """V1.8.4 兜底：文本层残缺仍走 OCR；标签没认出时整页找编码。"""
+
+    SAMPLE = ROOT / "samples" / "经济类合同" / "a0031.pdf"
+
+    def _pairs(self, with_label=True):
+        ps = [
+            ("合同名称", (200, 460, 348, 516)),
+            ("草坪更换工程施工合同", (592, 470, 918, 516)),
+            ("文本页数", (1166, 470, 1306, 520)),
+            ("对方单位", (200, 560, 347, 609)),
+            ("上梅苑（北京）园林科技有限公司", (508, 563, 999, 608)),
+            ("拟盖章份数", (1160, 560, 1310, 610)),
+            ("合同存档", (800, 650, 900, 700)),
+            ("份", (950, 650, 990, 700)),
+        ]
+        if with_label:
+            ps += [("中心合同编号", (200, 650, 348, 700)),
+                   ("26-H1-131", (500, 650, 650, 700))]
+        else:
+            ps += [("26-H1-131", (500, 650, 650, 700))]
+        return ps
+
+    def _run(self, with_label=True):
+        from unittest.mock import patch
+        with patch("pdfrenamer.economic._words_from_text_layer",
+                   return_value=[("扫描水印", (1, 1, 50, 20))]), \
+             patch("pdfrenamer.extractor.ocr_rapid.rapid_locate_words",
+                   return_value=(None, self._pairs(with_label))) as m_ocr:
+            out = extract_economic(str(self.SAMPLE))
+        return out, m_ocr
+
+    @unittest.skipUnless(SAMPLE.exists(), "缺少仓库内经济合同样本")
+    def test_ocr_fallback_and_fuzzy_label(self):
+        out, m_ocr = self._run(with_label=True)
+        self.assertTrue(m_ocr.called)
+        self.assertEqual(out["中心合同编码"], "26-HT-131")
+        self.assertEqual(out["合同名称"], "草坪更换工程施工合同")
+        self.assertEqual(out["_doc_status"], "ok")
+
+    @unittest.skipUnless(SAMPLE.exists(), "缺少仓库内经济合同样本")
+    def test_code_found_without_code_label(self):
+        out, _m = self._run(with_label=False)
+        # 编码标签完全没识别出来，也靠整页行文本兜底找回
+        self.assertEqual(out["中心合同编码"], "26-HT-131")
+
+    @unittest.skipUnless(SAMPLE.exists(), "缺少仓库内经济合同样本")
+    def test_crop_ocr_recover_handwriting(self):
+        from unittest.mock import patch
+        from PIL import Image
+        # 标签认出来了，但整页 OCR 没给出编码词框 → 裁剪标签右侧局部重认
+        pairs = [p for p in self._pairs(with_label=False)
+                 if p[0] != "26-H1-131"]
+        pairs.insert(6, ("中心合同编码", (200, 650, 348, 700)))
+        img = Image.new("RGB", (1400, 1000), "white")
+        with patch("pdfrenamer.economic._words_from_text_layer",
+                   return_value=[("扫描水印", (1, 1, 50, 20))]), \
+             patch("pdfrenamer.extractor.ocr_rapid.rapid_locate_words",
+                   return_value=(img, pairs)), \
+             patch("pdfrenamer.extractor.ocr_rapid.rapid_ocr_pil",
+                   return_value="26-H1-33") as m_crop:
+            out = extract_economic(str(self.SAMPLE))
+        self.assertTrue(m_crop.called)
+        self.assertEqual(out["中心合同编码"], "26-HT-33")
+        self.assertEqual(out["_doc_status"], "ok")
 
 
 class SummaryTests(unittest.TestCase):

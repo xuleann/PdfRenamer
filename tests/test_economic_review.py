@@ -77,6 +77,15 @@ class TestEconomicReviewFlow(unittest.TestCase):
         rv = read_economic_reviewed(self.d / ECONOMIC_REVIEW_NAME)
         self.assertEqual(rv["a0031.pdf"]["乙方"], "上海苑（北京）园林科技有限公司")
 
+    def test_summary_normalizes_legacy_code(self):
+        # 旧复核表残留 01-HT-6 / 11-HT-1 等错误年份，导出汇总表时统一归一化为 26-HT-N
+        old = _result("a0031.pdf", "01-HT-6", "草坪更换工程施工合同",
+                      "上梅苑（北京）园林科技有限公司", "13")
+        write_economic_review(self.d, [old])
+        out = write_economic_summary(self.d, [old])
+        rows = list(load_workbook(out).active.iter_rows(values_only=True))
+        self.assertEqual(rows[1][2], "26-HT-6")
+
     def test_summary_uses_reviewed_and_sorts(self):
         write_economic_review(self.d, self.results)
         # 改复核表：把 a0031 合同名称改掉、乙方改掉
