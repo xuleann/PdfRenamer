@@ -78,14 +78,15 @@ class SummaryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             d = Path(td)
             tmpl = self._mk(d)
+            # (文件名, 合同编号, 合同名称, 乙方, 页数)
             specs = [
-                ("26-HT-131", "草坪更换工程施工合同", "上梅苑（北京）园林科技有限公司", "13"),
-                ("26-HT-14", "行政楼地下一层污水坑及活动室维修改造工程合同", "北京金晟源建筑工程有限公司", "1"),
-                ("26-HT-26", "院内集水坑修复工程施工合同", "北京施图美达装饰工程有限公司", "1"),
+                ("a0031", "26-HT-131", "草坪更换工程施工合同", "上梅苑（北京）园林科技有限公司", "13"),
+                ("a0032", "26-HT-26", "院内集水坑修复工程施工合同", "北京施图美达装饰工程有限公司", "1"),
+                ("a0033", "26-HT-14", "行政楼地下一层污水坑及活动室维修改造工程合同", "北京金晟源建筑工程有限公司", "1"),
             ]
             results = []
-            for code, name, party, pages in specs:
-                r = ExtractResult(str(d / f"{code}.pdf"), f"{code}.pdf", MODE_ECONOMIC,
+            for fname, code, name, party, pages in specs:
+                r = ExtractResult(str(d / f"{fname}.pdf"), f"{fname}.pdf", MODE_ECONOMIC,
                                   doc_status=DOC_OK)
                 r.fields = {
                     "中心合同编码": FieldResult("中心合同编码", code, code, "ok"),
@@ -112,18 +113,16 @@ class SummaryTests(unittest.TestCase):
             self.assertEqual(list(rows[0])[1], "文件名")
             self.assertEqual(len(rows), 4)
             self.assertEqual([r[0] for r in rows[1:]], [1, 2, 3])
+            # 汇总表按文件名数字升序 a0031/a0032/a0033，而非合同编号
+            self.assertEqual([r[1] for r in rows[1:]], ["a0031", "a0032", "a0033"])
             self.assertEqual([r[2] for r in rows[1:]],
-                             ["26-HT-14", "26-HT-26", "26-HT-131"])
-            # v1.8.4：文件名列 = 原文件名去 .pdf（按编码升序排列，不改名）
-            self.assertEqual([r[1] for r in rows[1:]], [
-                "26-HT-14", "26-HT-26", "26-HT-131",
-            ])
-            self.assertEqual([r[3] for r in rows[1:]], [s[1] for s in
-                             sorted(specs, key=lambda x: int(x[0].split("-")[-1]))])
+                             ["26-HT-131", "26-HT-26", "26-HT-14"])
+            self.assertEqual([r[3] for r in rows[1:]], [s[2] for s in specs])
             self.assertEqual(rows[1][4], ECONOMIC_PARTY_A)
-            self.assertEqual(rows[1][5], "北京金晟源建筑工程有限公司")
+            self.assertEqual(rows[1][5], "上梅苑（北京）园林科技有限公司")
             self.assertEqual((rows[1][6], rows[1][7], rows[1][9]), (None, None, None))
-            self.assertEqual(rows[3][8], 13)
+            self.assertEqual(rows[1][8], 13)
+            self.assertEqual(rows[3][8], 1)
             # v1.8.4：汇总表始终只有一个 sheet（覆盖模板的多余 sheet）
             self.assertEqual(len(wb.sheetnames), 1)
             # 重复运行幂等（不重复追加、不产生多余 sheet）
@@ -135,7 +134,8 @@ class SummaryTests(unittest.TestCase):
             write_economic_summary(d, results)
             wb3 = load_workbook(out)
             rows3 = list(wb3.active.iter_rows(values_only=True))
-            self.assertEqual(rows3[1][1], Path(results[1].original_name).stem)
+            # 按文件名数字排序，第一行数据是 a0031（results[0]）
+            self.assertEqual(rows3[1][1], Path(results[0].original_name).stem)
 
     def test_rename_template(self):
         r = ExtractResult("x/a0031.pdf", "a0031.pdf", MODE_ECONOMIC, doc_status=DOC_OK)
@@ -236,8 +236,10 @@ class OneClickWorkerTests(unittest.TestCase):
             ws = load_workbook(d / "汇总表.xlsx").worksheets[0]
             rows = list(ws.iter_rows(values_only=True))
             self.assertEqual(list(rows[0]), ECONOMIC_HEADER)
+            # 按文件名数字升序 a0031/a0032/a0033（非合同编号）
+            self.assertEqual([r[1] for r in rows[1:]], ["a0031", "a0032", "a0033"])
             self.assertEqual([r[2] for r in rows[1:]],
-                             ["26-HT-14", "26-HT-26", "26-HT-131"])
+                             ["26-HT-131", "26-HT-26", "26-HT-14"])
             # 文件名列 = 原文件名去 .pdf
-            self.assertEqual(rows[3][1], "a0031")
-            self.assertEqual(rows[3][8], 13)
+            self.assertEqual(rows[1][1], "a0031")
+            self.assertEqual(rows[1][8], 13)

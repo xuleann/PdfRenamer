@@ -95,14 +95,15 @@ class TestEconomicReviewFlow(unittest.TestCase):
         ws = wb.active
         self.assertEqual([c.value for c in ws[1]], ECONOMIC_HEADER)
         rows = [[c.value for c in ws[r]] for r in range(2, 5)]
-        # 件号 1,2,3；编码升序 14/26/131
+        # 件号 1,2,3；按文件名数字升序 a0031/a0032/a0033（非合同编号）
         self.assertEqual([r[0] for r in rows], [1, 2, 3])
-        self.assertEqual([r[2] for r in rows], ["26-HT-14", "26-HT-26", "26-HT-131"])
-        # v1.8.4：汇总表文件名列 = 原文件名去 .pdf；其它字段用复核值
-        last = rows[2]
-        self.assertEqual(last[1], "a0031")
-        self.assertEqual(last[3], "草坪更换工程（已复核）")
-        self.assertEqual(last[5], "上海苑公司")
+        self.assertEqual([r[1] for r in rows], ["a0031", "a0032", "a0033"])
+        self.assertEqual([r[2] for r in rows], ["26-HT-131", "26-HT-26", "26-HT-14"])
+        # 汇总表文件名列 = 原文件名去 .pdf；其它字段用复核值
+        first = rows[0]
+        self.assertEqual(first[1], "a0031")
+        self.assertEqual(first[3], "草坪更换工程（已复核）")
+        self.assertEqual(first[5], "上海苑公司")
         # 表头统一同色
         colors = {ws.cell(row=1, column=c).fill.fgColor.rgb for c in range(1, 11)}
         self.assertEqual(len(colors), 1)

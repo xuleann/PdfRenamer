@@ -1279,6 +1279,13 @@ _ECON_FINAL_FILLS = {
 }
 
 
+def _econ_fname_sort_key(fname: str) -> tuple:
+    """汇总表排序键：取文件名主名里第一段数字作序号（a0031→31）；无数字排末尾。"""
+    s = str(fname or "")
+    m = re.search(r"\d+", s)
+    return (int(m.group()) if m else 10 ** 9, s)
+
+
 def write_economic_summary(directory: str | Path, results: list,
                            *, records=None, missing_value: str = "未知",
                            use_review: bool = True) -> Path:
@@ -1294,8 +1301,7 @@ def write_economic_summary(directory: str | Path, results: list,
       甲方固定；页数 = PDF 实际页数；丙方/日期/备注空；表头统一同色，列宽自适应。
     """
     from .economic import (ECONOMIC_FILE_NAME, ECONOMIC_HEADER,
-                           ECONOMIC_PARTY_A, ECONOMIC_SHEET, ECONOMIC_REVIEW_NAME,
-                           economic_sort_key)
+                           ECONOMIC_PARTY_A, ECONOMIC_SHEET, ECONOMIC_REVIEW_NAME)
     d = Path(directory)
     d.mkdir(parents=True, exist_ok=True)
     path = d / ECONOMIC_FILE_NAME
@@ -1323,7 +1329,8 @@ def write_economic_summary(directory: str | Path, results: list,
             fields = {"中心合同编码": type("F", (), {
                 "value": code, "is_missing": not bool(code)})()}
         rows.append((_R(), fname, code, name, party, pages))
-    rows.sort(key=lambda x: economic_sort_key(x[0]))
+    # v1.8.4：按文件名里的数字段升序（a0031→31、a0032→32），不再按合同编码排序
+    rows.sort(key=lambda x: _econ_fname_sort_key(x[1]))
 
     # v1.8.4：汇总表始终只有一个 sheet、始终整体覆盖重写，避免残留旧 sheet/旧行
     wb = Workbook()
