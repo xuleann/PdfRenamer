@@ -1325,21 +1325,10 @@ def write_economic_summary(directory: str | Path, results: list,
         rows.append((_R(), fname, code, name, party, pages))
     rows.sort(key=lambda x: economic_sort_key(x[0]))
 
-    if path.exists():
-        try:
-            wb = load_workbook(path)
-            ws = wb.worksheets[0]
-            # 清空旧行，保留工作簿里的其它 sheet 与名称（用户模板）
-            if ws.max_row > 1:
-                ws.delete_rows(2, ws.max_row - 1)
-        except Exception:
-            wb = Workbook()
-            ws = wb.active
-            ws.title = ECONOMIC_SHEET
-    else:
-        wb = Workbook()
-        ws = wb.active
-        ws.title = ECONOMIC_SHEET
+    # v1.8.4：汇总表始终只有一个 sheet、始终整体覆盖重写，避免残留旧 sheet/旧行
+    wb = Workbook()
+    ws = wb.active
+    ws.title = ECONOMIC_SHEET
     for c, v in enumerate(ECONOMIC_HEADER, 1):
         cell = ws.cell(row=1, column=c, value=v)
         cell.font = Font(bold=True)

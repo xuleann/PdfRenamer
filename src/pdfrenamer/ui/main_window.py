@@ -453,6 +453,10 @@ class MainWindow:
                     self.btn_econ.pack(side="left", padx=(10, 4))
             elif self.btn_econ.winfo_manager():
                 self.btn_econ.pack_forget()
+        # 经济合同不改名：②按钮文案改为「按复核表生成汇总表」
+        if getattr(self, "btn_exec", None) is not None:
+            self.btn_exec.config(text=("② 按复核表生成汇总表" if self.mode == MODE_ECONOMIC
+                                       else "② 按复核表改名"))
         self.editor.set_fields(mc.get("fields", []), self.mode)
         self.template_var.set(mc.get("template", ""))
         self._validate_template()
@@ -986,7 +990,7 @@ class MainWindow:
                     parent=self.root)
                 return
             if not messagebox.askyesno(
-                    "按复核表导出汇总表（经济合同）",
+                    "按复核表生成汇总表（经济合同）",
                     f"将读取你复核后的《复核表.xlsx》，导出《汇总表.xlsx》"
                     "（按编码升序、件号从 1、表头同色）。\n\n"
                     "注意：全程不改动 PDF 文件名，汇总表「文件名」列用原文件名。\n"
@@ -1057,7 +1061,7 @@ class MainWindow:
                 # v1.8.4：全程不改文件名，直接按复核值导出汇总表（文件名列=原文件名）
                 tail = ""
                 try:
-                    out = write_economic_summary(directory, results, records=records,
+                    out = write_economic_summary(directory, results,
                                                  missing_value=snap["missing_value"])
                     tail = f"；汇总表：{out}"
                 except ExcelBusyError as exc:
@@ -1336,13 +1340,14 @@ class MainWindow:
                     self._set_busy(False)
                     _snap = msg[4] if len(msg) > 4 else {}
                     if (_snap or {}).get("mode") == MODE_ECONOMIC:
-                        self.status_var.set("识别完成，确认无误后点「② 按复核表改名」")
+                        self.status_var.set("识别完成，核对后点「② 按复核表生成汇总表」")
                         messagebox.showinfo(
                             "识别完成",
                             "扫描完成！已识别首页的「合同名称 / 对方单位 / 中心合同编码」"
-                            "并生成《汇总表.xlsx》。\n\n"
-                            "请核对预览区（或打开汇总表）确认三项内容无误，\n"
-                            "然后点「② 按复核表改名」即可按「编码 名称」重命名并刷新汇总表。",
+                            "并生成《复核表.xlsx》。\n\n"
+                            "请打开复核表核对三项内容（对照原图），保存关闭后\n"
+                            "点「② 按复核表生成汇总表」即可导出《汇总表.xlsx》。"
+                            "全程不改动 PDF 文件名。",
                             parent=self.root)
                     else:
                         self.status_var.set("复核表已生成，请打开 Excel 复核，改完保存关闭后点「② 按复核表改名」")

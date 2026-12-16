@@ -124,14 +124,17 @@ class SummaryTests(unittest.TestCase):
             self.assertEqual(rows[1][5], "北京金晟源建筑工程有限公司")
             self.assertEqual((rows[1][6], rows[1][7], rows[1][9]), (None, None, None))
             self.assertEqual(rows[3][8], 13)
-            self.assertIn("Sheet2", wb.sheetnames)
-            # 重复运行幂等（不重复追加）
+            # v1.8.4：汇总表始终只有一个 sheet（覆盖模板的多余 sheet）
+            self.assertEqual(len(wb.sheetnames), 1)
+            # 重复运行幂等（不重复追加、不产生多余 sheet）
             write_economic_summary(d, results, records=recs)
             wb2 = load_workbook(out)
-            self.assertEqual(wb2["Sheet1"].max_row, 4)
+            self.assertEqual(len(wb2.sheetnames), 1)
+            self.assertEqual(wb2.active.max_row, 4)
             # 未传 records 时文件名退回原文件名
             write_economic_summary(d, results)
-            rows3 = list(load_workbook(out)["Sheet1"].iter_rows(values_only=True))
+            wb3 = load_workbook(out)
+            rows3 = list(wb3.active.iter_rows(values_only=True))
             self.assertEqual(rows3[1][1], results[1].original_name)
 
     def test_rename_template(self):
