@@ -16,6 +16,7 @@ from openpyxl import Workbook, load_workbook  # noqa: E402
 from pdfrenamer.economic import (ECONOMIC_HEADER, ECONOMIC_PARTY_A,  # noqa: E402
                                  _row_value, normalize_contract_code)
 from pdfrenamer.engine import ExtractEngine  # noqa: E402
+from pdfrenamer.excel import _econ_fname_sort_key  # noqa: E402
 from pdfrenamer.excel import write_economic_summary  # noqa: E402
 from pdfrenamer.models import ExtractResult, FieldResult, RenameRecord, DOC_OK  # noqa: E402
 from pdfrenamer.presets import MODE_ECONOMIC, MODES  # noqa: E402
@@ -64,6 +65,15 @@ class RowValueTests(unittest.TestCase):
 
 
 class SummaryTests(unittest.TestCase):
+    def test_fname_sort_key_various_formats(self):
+        """汇总表按文件名末尾数字排序：兼容 a0031 与 2026-合同-30年-0001。"""
+        names = ["2026-合同-30年-0002", "a0031", "2026-合同-30年-0013",
+                 "2026-合同-30年-0001", "a0033", "2026-合同-30年-0009"]
+        expected = ["2026-合同-30年-0001", "2026-合同-30年-0002",
+                    "2026-合同-30年-0009", "2026-合同-30年-0013",
+                    "a0031", "a0033"]
+        self.assertEqual(sorted(names, key=_econ_fname_sort_key), expected)
+
     def _mk(self, tmp: Path):
         tmpl = tmp / "汇总表.xlsx"
         wb = Workbook()

@@ -1280,10 +1280,13 @@ _ECON_FINAL_FILLS = {
 
 
 def _econ_fname_sort_key(fname: str) -> tuple:
-    """汇总表排序键：取文件名主名里第一段数字作序号（a0031→31）；无数字排末尾。"""
+    """汇总表排序键：取文件名主名【末尾】的数字段作序号；无数字排末尾。
+
+    a0031 → 31；2026-合同-30年-0001 → 1（取末尾 0001 而不是开头的 2026）。
+    """
     s = str(fname or "")
-    m = re.search(r"\d+", s)
-    return (int(m.group()) if m else 10 ** 9, s)
+    nums = re.findall(r"\d+", s)
+    return (int(nums[-1]) if nums else 10 ** 9, s)
 
 
 def write_economic_summary(directory: str | Path, results: list,
