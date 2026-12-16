@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""V1.8.3 经济合同：复核表 → 复核 → 改名 → 汇总表 全流程测试。"""
+"""V1.8.4 经济合同：复核表 → 复核 → 汇总表（全程不改名）全流程测试。"""
 from __future__ import annotations
 
 import sys
@@ -48,15 +48,15 @@ class TestEconomicReviewFlow(unittest.TestCase):
         wb = load_workbook(out)
         ws = wb[ECONOMIC_SHEET]
         header = [c.value for c in ws[1]]
-        self.assertEqual(header[:2], ["件号", "新文件名"])
+        self.assertEqual(header[:2], ["件号", "文件名"])
         for f in ("合同编码", "合同名称", "甲方", "乙方"):
             self.assertIn(f + "（复核）", header)
             self.assertIn(f + "（识别结果）", header)
         self.assertEqual(header[-1], "原文件名")
         self.assertTrue(ws.column_dimensions["O"].hidden)
-        # 新文件名先用识别值预填
-        ni = header.index("新文件名") + 1
-        self.assertEqual(ws.cell(row=2, column=ni).value, "26-HT-14 行政楼维修改造工程合同.pdf")
+        # v1.8.4：文件名列填原文件名（不改名）
+        ni = header.index("文件名") + 1
+        self.assertEqual(ws.cell(row=2, column=ni).value, "a0033.pdf")
         # 按编码升序：14 < 26 < 131
         names = [ws.cell(row=r, column=15).value for r in range(2, 5)]
         self.assertEqual(names, ["a0033.pdf", "a0032.pdf", "a0031.pdf"])
@@ -90,11 +90,7 @@ class TestEconomicReviewFlow(unittest.TestCase):
                 ws.cell(row=row, column=hdr.index("乙方（复核）") + 1).value = "上海苑公司"
         wb.save(self.d / ECONOMIC_REVIEW_NAME)
         wb.close()
-        # 模拟改名后的 name_map
-        recs = [type("R", (), {"original": "a0031.pdf",
-                               "new_name": "26-HT-131 草坪更换工程（已复核）.pdf",
-                               "status": "done"})()]
-        out = write_economic_summary(self.d, self.results, records=recs)
+        out = write_economic_summary(self.d, self.results)
         wb = load_workbook(out)
         ws = wb.active
         self.assertEqual([c.value for c in ws[1]], ECONOMIC_HEADER)
@@ -102,9 +98,9 @@ class TestEconomicReviewFlow(unittest.TestCase):
         # 件号 1,2,3；编码升序 14/26/131
         self.assertEqual([r[0] for r in rows], [1, 2, 3])
         self.assertEqual([r[2] for r in rows], ["26-HT-14", "26-HT-26", "26-HT-131"])
-        # a0031 用复核值与改名后文件名
+        # v1.8.4：文件名列一律原文件名；其它字段用复核值
         last = rows[2]
-        self.assertEqual(last[1], "26-HT-131 草坪更换工程（已复核）.pdf")
+        self.assertEqual(last[1], "a0031.pdf")
         self.assertEqual(last[3], "草坪更换工程（已复核）")
         self.assertEqual(last[5], "上海苑公司")
         # 表头统一同色

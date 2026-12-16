@@ -306,9 +306,9 @@ class MainWindow:
         self.btn_undo.pack(side="left", padx=4)
         self.btn_recover = ttk.Button(bottom, text="恢复", command=self._on_recover)
         self.btn_recover.pack(side="left", padx=4)
-        # V1.8.3：经济合同一键处理——跳过复核表，直接用识别字段改名+导出汇总表
+        # V1.8.4：经济合同一键处理——跳过复核表，直接用识别字段导出汇总表（不改名）
         # 显隐由 _load_mode 按当前模式控制（仅经济合同模式显示）
-        self.btn_econ = ttk.Button(bottom, text="经济合同一键处理",
+        self.btn_econ = ttk.Button(bottom, text="经济合同一键处理（无需复核）",
                                    command=self._on_economic_run,
                                    style="Accent.TButton")
         self.pb = ttk.Progressbar(bottom, mode="determinate", maximum=100, length=180)
@@ -560,13 +560,9 @@ class MainWindow:
             self.btn_econ.config(state=state)
         self.btn_exec.config(state="disabled" if busy else ("normal" if self.preview_data else "disabled"))
 
-    # ------------------------------------------------------------------ 经济合同扫描（兼容保留，主界面无独立入口）
+    # ------------------------------------------------------------------ 经济合同一键处理（无需复核）
     def _on_economic_run(self):
-        """V1.8.3：不切换界面模式，按经济类合同要求扫描并导出「复核表.xlsx」。
-
-        两阶段第一步：识别首页三字段+页数 + 四字段原图 → 出复核表；
-        人工复核后用「② 按复核表改名」完成改名与《汇总表.xlsx》。
-        """
+        """V1.8.4：不切换模式，直接识别并按原文件名导出《汇总表.xlsx》（不改名）。"""
         if self.busy:
             return
         d, files = self._resolve_input()
@@ -584,12 +580,12 @@ class MainWindow:
             messagebox.showinfo("没有 PDF", "所选位置没有可处理的 PDF 文件。", parent=self.root)
             return
         if not messagebox.askyesno(
-                "经济合同一键处理",
+                "经济合同一键处理（无需复核）",
                 f"将直接处理 {len(files)} 个 PDF：\n"
                 "① 识别首页「合同名称 / 对方单位 / 中心合同编码」与页数；\n"
-                "② 按「中心合同编码 合同名称」重命名（不做人工复核）；\n"
-                "③ 生成《汇总表.xlsx》（按编码升序、件号从 1）。\n\n"
-                "此流程跳过复核表、直接用识别结果改名，改错可撤销。确认开始？",
+                "② 直接生成《汇总表.xlsx》（按编码升序、件号从 1）。\n\n"
+                "注意：此流程不做人工复核，且全程不改动 PDF 文件名，\n"
+                "汇总表「文件名」列用原文件名。确认开始？",
                 parent=self.root):
             return
         try:
@@ -605,7 +601,7 @@ class MainWindow:
                          args=(d, files, snap), daemon=True).start()
 
     def _economic_worker(self, directory, files, snap):
-        """经济合同一键处理：识别 → 直接用识别字段改名 → 导出汇总表（无复核表）。"""
+        """经济合同一键处理（无需复核）：识别 → 直接导出汇总表，全程不改名。"""
         try:
             mc = deepcopy(MODES[MODE_ECONOMIC])
             engine = ExtractEngine(
@@ -625,19 +621,10 @@ class MainWindow:
             )
             results = engine.extract_many(
                 files, progress=lambda i, t, n: self.q.put(("progress", i, t, f"识别 {n}")))
-            renamer = RenameEngine(mc.get("template", ""), snap["missing_value"],
-                                   snap["max_len"], sequence_start=1)
-            records = renamer.plan(results, directory)
-            rid = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-            undo = UndoManager()
-            undo.save_plan(directory, MODE_ECONOMIC, records, rid)
-            renamer.execute(
-                records, progress=lambda i, t, n: self.q.put(("progress", i, t, f"改名 {n}")))
-            undo.save_plan(directory, MODE_ECONOMIC, records, rid)
-
+            # v1.8.4：不改名、不做撤销计划，直接按识别值导出汇总表（文件名列=原文件名）
             tail = ""
             try:
-                out = write_economic_summary(directory, results, records=records,
+                out = write_economic_summary(directory, results,
                                              missing_value=snap["missing_value"],
                                              use_review=False)
                 tail = f"\n汇总表：{out}"
@@ -646,20 +633,10 @@ class MainWindow:
             except Exception as exc:
                 tail = f"\n汇总表写入失败：{type(exc).__name__}: {exc}"
 
-            details = []
-            for r, rec in zip(results, records):
-                if rec.status == "done":
-                    details.append(f"[已改名] {rec.original} → {rec.new_name}")
-                elif rec.status == "unchanged":
-                    details.append(f"[已符合] {rec.original}")
-                elif rec.status == "skipped":
-                    details.append(f"[跳过] {rec.original}：{rec.reason}")
-                else:
-                    details.append(f"[失败] {rec.original}：{rec.reason or rec.status}")
-            done = sum(1 for x in records if x.status in ("done", "unchanged"))
-            bad = sum(1 for x in records if x.status in ("failed", "skipped"))
-            msg = (f"经济合同一键处理完成：成功 {done} 个，失败/跳过 {bad} 个{tail}\n\n"
-                   + "\n".join(details))
+            skipped = [r for r in results if getattr(r, "doc_status", "") in SKIP_DOC_STATUSES]
+            msg = (f"经济合同一键处理完成：识别 {len(results)} 个 PDF"
+                   f"（跳过 {len(skipped)} 个），全程未改动文件名{tail}\n\n"
+                   "汇总表「文件名」列使用原文件名。")
             self.q.put(("economic_done", msg))
         except Exception:
             self.q.put(("error", traceback.format_exc()))
@@ -1009,11 +986,11 @@ class MainWindow:
                     parent=self.root)
                 return
             if not messagebox.askyesno(
-                    "按复核表改名（经济合同）",
-                    f"将读取你复核后的《复核表.xlsx》，按「合同编码 + 合同名称」\n"
-                    f"重命名 {len(records)} 个 PDF，并生成《汇总表.xlsx》"
-                    "（按编码升序、件号从 1、字段分色）。\n\n"
-                    "确认已保存并关闭 Excel，继续改名？", parent=self.root):
+                    "按复核表导出汇总表（经济合同）",
+                    f"将读取你复核后的《复核表.xlsx》，导出《汇总表.xlsx》"
+                    "（按编码升序、件号从 1、表头同色）。\n\n"
+                    "注意：全程不改动 PDF 文件名，汇总表「文件名」列用原文件名。\n"
+                    "确认已保存并关闭 Excel，继续导出？", parent=self.root):
                 return
         else:
             if not xlsx.exists():
@@ -1077,14 +1054,7 @@ class MainWindow:
                         applied += 1
                     # 复核后的页数也写回（若用户改过）
                 self.q.put(("log", f"已从经济合同复核表应用 {applied} 处人工修改"))
-                renamer = RenameEngine(snap["template"], snap["missing_value"], snap["max_len"],
-                                       sequence_start=snap.get("sequence_counter", 1))
-                records = renamer.plan(results, directory)
-                undo = UndoManager()
-                undo.save_plan(directory, snap["mode"], records, rid)
-                renamer.execute(
-                    records, progress=lambda i, t, n: self.q.put(("progress", i, t, f"改名 {n}")))
-                undo.save_plan(directory, snap["mode"], records, rid)
+                # v1.8.4：全程不改文件名，直接按复核值导出汇总表（文件名列=原文件名）
                 tail = ""
                 try:
                     out = write_economic_summary(directory, results, records=records,
@@ -1094,11 +1064,8 @@ class MainWindow:
                     tail = f"；汇总表未刷新：{exc}"
                 except Exception as exc:
                     tail = f"；汇总表刷新失败：{type(exc).__name__}: {exc}"
-                done = sum(1 for x in records if x.status == "done")
-                failed = sum(1 for x in records if x.status == "failed")
-                skipped = sum(1 for x in records if x.status == "skipped")
                 self.q.put(("done",
-                            f"完成：改名 {done} 个，跳过 {skipped} 个，失败 {failed} 个{tail}"))
+                            f"完成：已按复核表导出汇总表（未改动 {len(results)} 个 PDF 的文件名）{tail}"))
                 return
 
             # 1) 读回人工复核值，覆盖识别结果（只覆盖表中非空的字段）

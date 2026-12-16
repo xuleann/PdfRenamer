@@ -1073,7 +1073,8 @@ def _econ_image_col(field_name: str) -> str:
 
 
 # 复核表可见列（严格按需求顺序）；四字段各展开「（复核）+（识别结果）图片」两列。
-ECONOMIC_REVIEW_COLS = ["件号", "新文件名"]
+# v1.8.4：全程不改名，原「新文件名」列改为「文件名」并列原文件名。
+ECONOMIC_REVIEW_COLS = ["件号", "文件名"]
 for _f in _ECON_IMAGE_FIELDS:
     ECONOMIC_REVIEW_COLS.extend([_econ_review_col(_f), _econ_image_col(_f)])
 ECONOMIC_REVIEW_COLS.extend(["丙方", "日期", "页数", "备注"])
@@ -1124,13 +1125,10 @@ def write_economic_review(directory: str | Path, results: list,
     ws.append(header)
 
     for i, r in enumerate(ordered, 1):
-        # 新文件名先用识别的「编码 名称」预填（用户改复核列后，改名时再按复核值重算）
-        code_val = _econ_field_value(r, "合同编码", missing_value)
-        name_val = _econ_field_value(r, "合同名称", missing_value)
-        proposed = f"{code_val} {name_val}".strip() if (code_val or name_val) else ""
+        # v1.8.4：全程不改文件名，「文件名」列直接填原文件名
         values = {
             "件号": i,
-            "新文件名": proposed + ".pdf" if proposed else "",
+            "文件名": getattr(r, "original_name", ""),
             "丙方": "", "日期": "", "备注": "",
             "页数": "",
         }
@@ -1193,7 +1191,7 @@ def _style_economic_review(ws) -> None:
         c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
     ws.row_dimensions[1].height = 26
     ws.freeze_panes = "A2"
-    widths = {"件号": 7, "新文件名": 42, "丙方": 12, "日期": 12, "页数": 8, "备注": 16}
+    widths = {"件号": 7, "文件名": 42, "丙方": 12, "日期": 12, "页数": 8, "备注": 16}
     # 复核列宽按字段给足，图片列固定窄宽（图已缩放到列内，不会覆盖其它字段）
     field_widths = {_econ_review_col("合同编码"): 16, _econ_review_col("合同名称"): 36,
                     _econ_review_col("甲方"): 34, _econ_review_col("乙方"): 34}
@@ -1247,7 +1245,7 @@ def read_economic_reviewed(path: str | Path) -> dict[str, dict]:
                     fi[f] = header.index(col)
                 elif f in header:
                     fi[f] = header.index(f)
-            ni = header.index("新文件名") if "新文件名" in header else None
+            ni = header.index("文件名") if "文件名" in header else None
             for row in rows:
                 if ki >= len(row):
                     continue
@@ -1256,7 +1254,7 @@ def read_economic_reviewed(path: str | Path) -> dict[str, dict]:
                     continue
                 vals = {f: text(row[i]) if i < len(row) else "" for f, i in fi.items()}
                 if ni is not None and ni < len(row):
-                    vals["新文件名"] = text(row[ni])
+                    vals["文件名"] = text(row[ni])
                 out[key] = vals
             return out
         finally:
@@ -1292,8 +1290,8 @@ def write_economic_summary(directory: str | Path, results: list,
     列：件号 / 文件名 / 合同编号 / 合同名称 / 甲方 / 乙方 / 丙方 / 日期 / 页数 / 备注。
     - 合同编码/合同名称/乙方 取复核表复核列（人改过的值）；无复核表时回落识别值；
     - 件号从 1 开始，按合同编码序号升序重排；
-    - 文件名取改名后的实际名称；甲方固定；页数 = PDF 实际页数；丙方/日期/备注空；
-    - 表头统一同色，列宽自适应。
+    - v1.8.4：全程不改 PDF 名，文件名列一律用原文件名；甲方固定；页数 = PDF 实际页数；
+      丙方/日期/备注空；表头统一同色，列宽自适应。
     """
     from .economic import (ECONOMIC_FILE_NAME, ECONOMIC_HEADER,
                            ECONOMIC_PARTY_A, ECONOMIC_SHEET, ECONOMIC_REVIEW_NAME,
@@ -1301,14 +1299,6 @@ def write_economic_summary(directory: str | Path, results: list,
     d = Path(directory)
     d.mkdir(parents=True, exist_ok=True)
     path = d / ECONOMIC_FILE_NAME
-
-    # 原文件名 → 改名后的实际文件名（优先用改名计划/执行结果里的 new_name）
-    name_map: dict[str, str] = {}
-    for rec in records or ():
-        new_name = getattr(rec, "new_name", "") or ""
-        status = getattr(rec, "status", "")
-        if new_name and status in ("planned", "done", "unchanged"):
-            name_map[str(getattr(rec, "original", ""))] = new_name
 
     # 复核表为权威源（一键处理时跳过，直接用识别值）
     reviewed = read_economic_reviewed(d / ECONOMIC_REVIEW_NAME) if use_review else {}
@@ -1325,7 +1315,8 @@ def write_economic_summary(directory: str | Path, results: list,
         code = rv.get("合同编码") or val("中心合同编码")
         name = rv.get("合同名称") or val("合同名称")
         party = rv.get("乙方") or val("对方单位")
-        fname = name_map.get(original, rv.get("新文件名") or original)
+        # v1.8.4：全程不改名，文件名列一律用原文件名
+        fname = original
         pages = val("页数")
         # 让排序键用复核后的编码：伪造一个带 fields 的对象
         class _R:

@@ -114,11 +114,9 @@ class SummaryTests(unittest.TestCase):
             self.assertEqual([r[0] for r in rows[1:]], [1, 2, 3])
             self.assertEqual([r[2] for r in rows[1:]],
                              ["26-HT-14", "26-HT-26", "26-HT-131"])
-            # 文件名列 = 改名后的实际名称（按编码升序排列）
+            # v1.8.4：文件名列 = 原文件名（按编码升序排列，不改名）
             self.assertEqual([r[1] for r in rows[1:]], [
-                "26-HT-14 行政楼地下一层污水坑及活动室维修改造工程合同.pdf",
-                "26-HT-26 院内集水坑修复工程施工合同.pdf",
-                "26-HT-131 草坪更换工程施工合同.pdf",
+                "26-HT-14.pdf", "26-HT-26.pdf", "26-HT-131.pdf",
             ])
             self.assertEqual([r[3] for r in rows[1:]], [s[1] for s in
                              sorted(specs, key=lambda x: int(x[0].split("-")[-1]))])
@@ -190,7 +188,7 @@ if __name__ == "__main__":
 
 @unittest.skipUnless(SAMPLES.is_dir() and any(SAMPLES.glob("*.pdf")), "缺少经济合同样本")
 class OneClickWorkerTests(unittest.TestCase):
-    """V1.8.3：经济合同一键处理 worker（识别→直接改名→汇总表，无复核表）。"""
+    """V1.8.4：经济合同一键处理 worker（识别→导出汇总表，全程不改名）。"""
 
     def test_economic_worker_renames_and_writes_summary(self):
         import queue
@@ -227,15 +225,16 @@ class OneClickWorkerTests(unittest.TestCase):
             self.assertFalse(errors, errors[:1])
             self.assertEqual(len(done), 1)
 
-            # 一键处理：直接用识别值改名，导出汇总表，不生成复核表
-            self.assertTrue((d / "26-HT-131 草坪更换工程施工合同.pdf").exists())
-            self.assertTrue((d / "26-HT-26 院内集水坑修复工程施工合同.pdf").exists())
-            self.assertTrue((d / "26-HT-14 行政楼地下一层污水坑及活动室维修改造工程合同.pdf").exists())
-            self.assertFalse((d / "a0031.pdf").exists())
+            # v1.8.4：一键处理全程不改名，原文件名仍在，导出汇总表、不生成复核表
+            self.assertTrue((d / "a0031.pdf").exists())
+            self.assertTrue((d / "a0032.pdf").exists())
+            self.assertTrue((d / "a0033.pdf").exists())
+            self.assertFalse((d / "复核表.xlsx").exists())
             ws = load_workbook(d / "汇总表.xlsx").worksheets[0]
             rows = list(ws.iter_rows(values_only=True))
             self.assertEqual(list(rows[0]), ECONOMIC_HEADER)
             self.assertEqual([r[2] for r in rows[1:]],
                              ["26-HT-14", "26-HT-26", "26-HT-131"])
-            self.assertEqual(rows[3][1], "26-HT-131 草坪更换工程施工合同.pdf")
+            # 文件名列一律原文件名
+            self.assertEqual(rows[3][1], "a0031.pdf")
             self.assertEqual(rows[3][8], 13)
