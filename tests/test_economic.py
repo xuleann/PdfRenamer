@@ -114,9 +114,9 @@ class SummaryTests(unittest.TestCase):
             self.assertEqual([r[0] for r in rows[1:]], [1, 2, 3])
             self.assertEqual([r[2] for r in rows[1:]],
                              ["26-HT-14", "26-HT-26", "26-HT-131"])
-            # v1.8.4：文件名列 = 原文件名（按编码升序排列，不改名）
+            # v1.8.4：文件名列 = 原文件名去 .pdf（按编码升序排列，不改名）
             self.assertEqual([r[1] for r in rows[1:]], [
-                "26-HT-14.pdf", "26-HT-26.pdf", "26-HT-131.pdf",
+                "26-HT-14", "26-HT-26", "26-HT-131",
             ])
             self.assertEqual([r[3] for r in rows[1:]], [s[1] for s in
                              sorted(specs, key=lambda x: int(x[0].split("-")[-1]))])
@@ -135,7 +135,7 @@ class SummaryTests(unittest.TestCase):
             write_economic_summary(d, results)
             wb3 = load_workbook(out)
             rows3 = list(wb3.active.iter_rows(values_only=True))
-            self.assertEqual(rows3[1][1], results[1].original_name)
+            self.assertEqual(rows3[1][1], Path(results[1].original_name).stem)
 
     def test_rename_template(self):
         r = ExtractResult("x/a0031.pdf", "a0031.pdf", MODE_ECONOMIC, doc_status=DOC_OK)
@@ -238,6 +238,6 @@ class OneClickWorkerTests(unittest.TestCase):
             self.assertEqual(list(rows[0]), ECONOMIC_HEADER)
             self.assertEqual([r[2] for r in rows[1:]],
                              ["26-HT-14", "26-HT-26", "26-HT-131"])
-            # 文件名列一律原文件名
-            self.assertEqual(rows[3][1], "a0031.pdf")
+            # 文件名列 = 原文件名去 .pdf
+            self.assertEqual(rows[3][1], "a0031")
             self.assertEqual(rows[3][8], 13)

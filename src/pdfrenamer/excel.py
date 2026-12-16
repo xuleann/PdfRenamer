@@ -1290,8 +1290,8 @@ def write_economic_summary(directory: str | Path, results: list,
     列：件号 / 文件名 / 合同编号 / 合同名称 / 甲方 / 乙方 / 丙方 / 日期 / 页数 / 备注。
     - 合同编码/合同名称/乙方 取复核表复核列（人改过的值）；无复核表时回落识别值；
     - 件号从 1 开始，按合同编码序号升序重排；
-    - v1.8.4：全程不改 PDF 名，文件名列一律用原文件名；甲方固定；页数 = PDF 实际页数；
-      丙方/日期/备注空；表头统一同色，列宽自适应。
+    - v1.8.4：全程不改 PDF 名，文件名列用原文件名去掉 .pdf 后缀（只要主名）；
+      甲方固定；页数 = PDF 实际页数；丙方/日期/备注空；表头统一同色，列宽自适应。
     """
     from .economic import (ECONOMIC_FILE_NAME, ECONOMIC_HEADER,
                            ECONOMIC_PARTY_A, ECONOMIC_SHEET, ECONOMIC_REVIEW_NAME,
@@ -1315,8 +1315,8 @@ def write_economic_summary(directory: str | Path, results: list,
         code = rv.get("合同编码") or val("中心合同编码")
         name = rv.get("合同名称") or val("合同名称")
         party = rv.get("乙方") or val("对方单位")
-        # v1.8.4：全程不改名，文件名列一律用原文件名
-        fname = original
+        # v1.8.4：全程不改名，文件名列用原文件名去掉扩展名（只要主名）
+        fname = Path(original).stem if original else original
         pages = val("页数")
         # 让排序键用复核后的编码：伪造一个带 fields 的对象
         class _R:

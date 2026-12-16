@@ -295,24 +295,29 @@ class MainWindow:
         # 底部：按钮 / 进度 / 日志
         bottom = ttk.Frame(outer)
         bottom.grid(row=3, column=0, sticky="ew", pady=(8, 0))
-        self.btn_scan = ttk.Button(bottom, text="① 扫描并导出复核表", command=self._on_scan,
+        # 第一行：扫描 / 改名 / 撤销 / 恢复 + 进度条（靠右）
+        btn_row = ttk.Frame(bottom)
+        btn_row.pack(fill="x")
+        self.btn_scan = ttk.Button(btn_row, text="① 扫描并导出复核表", command=self._on_scan,
                                    style="Accent.TButton")
         self.btn_scan.pack(side="left")
-        self.btn_exec = ttk.Button(bottom, text="② 按复核表改名",
+        self.btn_exec = ttk.Button(btn_row, text="② 按复核表改名",
                                    command=self._on_execute, state="disabled",
                                    style="Accent.TButton")
         self.btn_exec.pack(side="left", padx=6)
-        self.btn_undo = ttk.Button(bottom, text="撤销", command=self._on_undo)
+        self.btn_undo = ttk.Button(btn_row, text="撤销", command=self._on_undo)
         self.btn_undo.pack(side="left", padx=4)
-        self.btn_recover = ttk.Button(bottom, text="恢复", command=self._on_recover)
+        self.btn_recover = ttk.Button(btn_row, text="恢复", command=self._on_recover)
         self.btn_recover.pack(side="left", padx=4)
-        # V1.8.4：经济合同一键处理——跳过复核表，直接用识别字段导出汇总表（不改名）
+        self.pb = ttk.Progressbar(btn_row, mode="determinate", maximum=100, length=150)
+        self.pb.pack(side="right", padx=(6, 0))
+        # 第二行：经济合同一键处理（独占一行，避免被其它按钮/进度条挤压覆盖）
         # 显隐由 _load_mode 按当前模式控制（仅经济合同模式显示）
-        self.btn_econ = ttk.Button(bottom, text="经济合同一键处理（无需复核）",
+        self._econ_row = ttk.Frame(bottom)
+        self._econ_row.pack(fill="x", pady=(4, 0))
+        self.btn_econ = ttk.Button(self._econ_row, text="经济合同一键处理（无需复核）",
                                    command=self._on_economic_run,
                                    style="Accent.TButton")
-        self.pb = ttk.Progressbar(bottom, mode="determinate", maximum=100, length=180)
-        self.pb.pack(side="right", padx=(6, 0))
 
         logf = ttk.LabelFrame(outer, text=" 运行日志 ", padding=4)
         logf.grid(row=4, column=0, sticky="ew", pady=(8, 0))
@@ -446,13 +451,18 @@ class MainWindow:
         mc = self.cfg["modes"][self.mode]
         self.mode_var.set(self.mode)
         self.mode_title_var.set(f"当前模式：{mc['label']}　|　{mc['description']}")
-        # 「经济合同一键处理」只在经济合同模式显示，其它模式隐藏
+        # 「经济合同一键处理」只在经济合同模式显示，其它模式连整行一起隐藏
         if getattr(self, "btn_econ", None) is not None:
             if self.mode == MODE_ECONOMIC:
+                if not self._econ_row.winfo_manager():
+                    self._econ_row.pack(fill="x", pady=(4, 0))
                 if not self.btn_econ.winfo_manager():
-                    self.btn_econ.pack(side="left", padx=(10, 4))
-            elif self.btn_econ.winfo_manager():
-                self.btn_econ.pack_forget()
+                    self.btn_econ.pack(side="left")
+            else:
+                if self.btn_econ.winfo_manager():
+                    self.btn_econ.pack_forget()
+                if self._econ_row.winfo_manager():
+                    self._econ_row.pack_forget()
         # 经济合同不改名：②按钮文案改为「按复核表生成汇总表」
         if getattr(self, "btn_exec", None) is not None:
             self.btn_exec.config(text=("② 按复核表生成汇总表" if self.mode == MODE_ECONOMIC

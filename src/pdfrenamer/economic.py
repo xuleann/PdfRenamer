@@ -96,33 +96,69 @@ def _row_value(pairs, labels, stops) -> str:
     return "".join(re.sub(r"\s+", "", t) for t, _ in vals)
 
 
-# 手写编码常见 OCR 误读归一化
-_OCR_DIGIT_FIX = str.maketrans({"O": "0", "Q": "0", "I": "1", "L": "1",
-                                "S": "5", "B": "8", "Z": "2"})
-_CODE_RE = re.compile(r"(\d{2})[^0-9A-Z]*H+T+[^0-9]*([0-9OQILSBEZ]{1,4})")
-_CODE_LOOSE_RE = re.compile(r"(\d{2})[^0-9]*[A-Z]{0,4}[^0-9]*([0-9OQILSBZ]{1,4})")
+# ---------------------------------------------------------------------------
+# 中心合同编码归一化（v1.8.4 增强）
+# 编码固定形态「26-HT-N」，只有末尾序号 N 变化；OCR/手写主要错在：
+#   ① 字母段 HT 被认成 HHT / HTT / HTI / H7 / H 等；
+#   ② 末尾数字被认成相似字符（O/Q→0、I/l/L→1、Z→2、S→5、G/C→6、t/T→7、B→8、g/q→9）。
+# 利用「前缀固定、仅末尾数字变化」的强先验做容错。
+# ---------------------------------------------------------------------------
+# 数字区误读映射：既覆盖大写，也覆盖小写及常见混淆字符
+_OCR_DIGIT_FIX = str.maketrans({
+    "O": "0", "Q": "0", "o": "0", "D": "0", "〇": "0", "零": "0",
+    "I": "1", "L": "1", "l": "1", "i": "1", "丨": "1", "壹": "1",
+    "Z": "2", "z": "2", "贰": "2",
+    "E": "3", "e": "3", "叁": "3",
+    "A": "4", "肆": "4",
+    "S": "5", "s": "5", "伍": "5",
+    "G": "6", "C": "6", "陆": "6",
+    "T": "7", "t": "7", "柒": "7",
+    "B": "8", "b": "8", "捌": "8",
+    "g": "9", "q": "9", "玖": "9",
+})
+# 末尾数字段允许的字符（数字 + 上表所有可能被误读成数字的字母）
+_DIGIT_CHARS = r"0-9OQoDIlLlZzSsGgCcTtBbEeAaQq"
+# 主正则：两位年份 + 分隔符 + H/T 字母段（容错 H 后 1~3 个 T/I/7）+ 分隔符 + 数字段
+_CODE_RE = re.compile(
+    rf"(\d{{2}})[^0-9A-Za-z]*[Hh][TtI7l]{{1,3}}[^0-9A-Za-z]*([{_DIGIT_CHARS}]{{1,4}})")
+# 退化正则一：HT 整个被认没/认歪，仅保留「两位年份 + 数字段」
+_CODE_LOOSE_RE = re.compile(rf"(\d{{2}})[^0-9]*[A-Za-z]{{0,4}}[^0-9]*([{_DIGIT_CHARS}]{{1,4}})")
+# 退化正则二：年份与数字之间夹任意字符（含纯数字连写）
+_CODE_ANY_RE = re.compile(rf"(\d{{2}})[^0-9]{{0,6}}([{_DIGIT_CHARS}]{{1,4}})")
+
+
+def _norm_code_num(text: str) -> str:
+    """把 OCR 出的末尾数字段修正为纯数字；失败返回空串。"""
+    fixed = str(text or "").translate(_OCR_DIGIT_FIX)
+    # 映射后若仍残留非数字字符，尝试逐字符再清洗一次
+    fixed = "".join(ch for ch in fixed if ch.isdigit())
+    if not fixed:
+        return ""
+    return str(int(fixed))  # 去掉前导 0
 
 
 def normalize_contract_code(raw: str) -> str:
     """把手写/OCR 得到的中心合同编码归一到 ``YY-HT-N`` 形式；失败返回空串。
 
-    例：``26-HHT-131`` → ``26-HT-131``；``26 HT 14`` → ``26-HT-14``。
+    例：``26-HHT-131`` → ``26-HT-131``；``26 HT 14`` → ``26-HT-14``；
+        ``26一HT一l3l`` → ``26-HT-131``；``26-HT-O8`` → ``26-HT-8``。
     """
     s = str(raw or "").upper()
-    for ch in ("—", "–", "－", "一", "_", "~"):
+    # 统一各类横杠/连接符/全角字符
+    for ch in ("—", "–", "－", "一", "_", "~", "·", "•", "／", "/"):
         s = s.replace(ch, "-")
     s = re.sub(r"\s+", "", s)
-    m = _CODE_RE.search(s)
-    if not m:
-        # 退化：字母段被认没/认歪，只保留「两位年份 + 数字」的形态
-        m2 = re.search(r"(\d{2})-?[A-Z]{0,4}-?([0-9OQILSBZ]{1,4})", s)
-        if not m2:
-            return ""
-        m = m2
-    num = m.group(2).translate(_OCR_DIGIT_FIX)
-    if not num.isdigit():
-        return ""
-    return f"{m.group(1)}-HT-{str(int(num))}"
+    s = s.replace("：", "-").replace(":", "-")
+
+    for pattern in (_CODE_RE, _CODE_LOOSE_RE, _CODE_ANY_RE):
+        m = pattern.search(s)
+        if not m:
+            continue
+        year = m.group(1)
+        num = _norm_code_num(m.group(2))
+        if num:
+            return f"{year}-HT-{num}"
+    return ""
 
 
 def _words_from_text_layer(page) -> list:
