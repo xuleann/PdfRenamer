@@ -150,7 +150,7 @@ MODES: dict[str, dict] = {
     MODE_ECONOMIC: {
         "label": "经济合同",
         "icon": "📑",
-        "description": "经济类合同审批单：合同名称、对方单位、中心合同编码，按「编码 名称」改名并生成汇总表",
+        "description": "经济类合同审批单：识别合同名称、对方单位、中心合同编码，生成汇总表（不改动原文件名）",
         "template": "{中心合同编码} {合同名称}",
         "sheet": "经济合同汇总",
         "fields": ECONOMIC_FIELDS,

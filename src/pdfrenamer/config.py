@@ -94,6 +94,9 @@ def _validate(cfg: dict) -> dict:
         # 与经济合同的歧义；仅替换旧值，用户自定义的其它标签保持不动。
         if key == "contract" and mc.get("label") == "合同":
             mc["label"] = m["label"]
+        # V1.8.4：经济合同不再改名，升级旧描述；用户自定义描述保留不动。
+        if key == "economic" and "按「编码 名称」改名" in str(mc.get("description", "")):
+            mc["description"] = m["description"]
         mc.setdefault("sheet", m["sheet"])
         mc.setdefault("icon", m["icon"])
         mc.setdefault("description", m["description"])

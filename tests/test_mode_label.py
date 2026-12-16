@@ -39,6 +39,33 @@ class TestModeLabel(unittest.TestCase):
             else:
                 os.environ["APPDATA"] = old_appdata
 
+    def test_old_economic_description_upgraded(self):
+        """经济合同旧描述（含「按编码 名称改名」）应自动升级，自定义描述保留。"""
+        tmp = Path(tempfile.mkdtemp())
+        old_appdata = os.environ.get("APPDATA")
+        os.environ["APPDATA"] = str(tmp)
+        try:
+            from pdfrenamer import config as cfgmod
+            cfg = cfgmod.load_config()
+            cfg["modes"]["economic"]["description"] = \
+                "经济类合同审批单：合同名称、对方单位、中心合同编码，按「编码 名称」改名并生成汇总表"
+            cfgmod.save_config(cfg)
+            loaded = cfgmod.load_config()
+            self.assertEqual(loaded["modes"]["economic"]["description"],
+                             MODES["economic"]["description"])
+            self.assertNotIn("改名", loaded["modes"]["economic"]["description"])
+            # 自定义描述不动
+            cfg = cfgmod.load_config()
+            cfg["modes"]["economic"]["description"] = "我的自定义说明"
+            cfgmod.save_config(cfg)
+            self.assertEqual(cfgmod.load_config()["modes"]["economic"]["description"],
+                             "我的自定义说明")
+        finally:
+            if old_appdata is None:
+                os.environ.pop("APPDATA", None)
+            else:
+                os.environ["APPDATA"] = old_appdata
+
     def test_custom_label_kept(self):
         tmp = Path(tempfile.mkdtemp())
         old_appdata = os.environ.get("APPDATA")
