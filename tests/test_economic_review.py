@@ -86,6 +86,15 @@ class TestEconomicReviewFlow(unittest.TestCase):
         rows = list(load_workbook(out).active.iter_rows(values_only=True))
         self.assertEqual(rows[1][2], "26-HT-6")
 
+    def test_summary_bad_code_falls_back_to_placeholder(self):
+        """复核表填了无法归一化的乱码，汇总表回落为占位符，不出现非标准格式/未知。"""
+        old = _result("a0031.pdf", "见附件/待定", "草坪更换工程施工合同",
+                      "某公司", "13")
+        write_economic_review(self.d, [old])
+        out = write_economic_summary(self.d, [old], missing_value="待核")
+        rows = list(load_workbook(out).active.iter_rows(values_only=True))
+        self.assertEqual(rows[1][2], "待核")
+
     def test_summary_uses_reviewed_and_sorts(self):
         write_economic_review(self.d, self.results)
         # 改复核表：把 a0031 合同名称改掉、乙方改掉

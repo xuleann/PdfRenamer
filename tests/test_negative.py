@@ -29,7 +29,7 @@ _HAS_SAMPLES = all((USER / n).exists() for n in NEGATIVE_FILES)
 class NegativeSampleTests(unittest.TestCase):
     def test_not_contract_all_missing_and_no_rename(self):
         engine = ExtractEngine("contract", MODES["contract"])
-        renamer = RenameEngine(MODES["contract"]["template"], "未知", 120)
+        renamer = RenameEngine(MODES["contract"]["template"], "待核", 120)
         for name in NEGATIVE_FILES:
             p = USER / name
             with self.subTest(sample=name):
@@ -40,7 +40,7 @@ class NegativeSampleTests(unittest.TestCase):
                     fr = r.fields[f]
                     self.assertTrue(fr.is_missing, f"{name}/{f} 不应提取到值")
                     self.assertFalse(fr.value)
-                    self.assertEqual(fr.file_value, "未知")
+                    self.assertEqual(fr.file_value, "待核")
                 self.assertNotIn("项目名称", r.fields["合同类型"].value or "")
                 rec = renamer.plan([r], p.parent)[0]
                 self.assertEqual(rec.status, "skipped", "非合同文档不得参与改名")

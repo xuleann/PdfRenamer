@@ -14,7 +14,7 @@ PLACEHOLDER_RE = re.compile(r"\{([^{}]+)\}")
 
 
 class RenameEngine:
-    def __init__(self, template: str, missing_value: str = "未知", max_len: int = 120,
+    def __init__(self, template: str, missing_value: str = "待核", max_len: int = 120,
                  sequence_start: int = 1):
         self.template = template or ""
         self.missing_value = missing_value

@@ -248,7 +248,7 @@ class ExtractEngine:
     """对单个 PDF 按字段配置提取信息。"""
 
     def __init__(self, mode: str, mode_cfg: dict, backend: str = "pymupdf",
-                 first_pages: int = 3, last_pages: int = 0, missing_value: str = "未知",
+                 first_pages: int = 3, last_pages: int = 0, missing_value: str = "待核",
                  contract_gate: bool = True, gate_threshold: int = 2,
                  scan_ocr_enabled: bool = True, scan_ocr_max_pages: int = 2,
                  scan_ocr_include_last_page: bool = True, scan_ocr_dpi: int = 200,

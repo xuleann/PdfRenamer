@@ -39,7 +39,7 @@ NEGATIVE_FILES = [
 ]
 CONTRACT_FIELDS = ["合同类型", "乙方", "身份证号", "开始日期", "结束日期",
                     "签订日期", "用工部门"]
-# None = 该字段必须为「缺失/未知」
+# None = 该字段必须为「缺失/待核」
 NEGATIVE_EXPECT: dict[str, dict[str, None]] = {
     name: {f: None for f in CONTRACT_FIELDS} for name in NEGATIVE_FILES
 }
@@ -51,7 +51,7 @@ def main() -> int:
     args = ap.parse_args()
 
     engine = ExtractEngine("contract", MODES["contract"])
-    renamer = RenameEngine(MODES["contract"]["template"], "未知", 120)
+    renamer = RenameEngine(MODES["contract"]["template"], "待核", 120)
     rows: list[dict] = []
     docs = good_docs = fields = good_fields = renamed = 0
 

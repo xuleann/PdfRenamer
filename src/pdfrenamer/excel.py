@@ -81,7 +81,7 @@ def _backup(path: Path) -> Path | None:
 
 class ExcelWriter:
     def __init__(self, directory: str | Path, mode: str, sheet_name: str,
-                 mode_label: str, field_names: list[str], missing_value: str = "未知",
+                 mode_label: str, field_names: list[str], missing_value: str = "待核",
                  strategy: str = "append"):
         self.directory = Path(directory)
         self.path = self.directory / FILE_NAME
@@ -582,7 +582,7 @@ def load_rows_from_log(directory: str | Path, mode: str) -> list[dict]:
 
 
 def recover_rows(directory: str | Path, mode: str, sheet_name: str, mode_label: str,
-                 field_names: list[str], missing_value: str = "未知") -> int:
+                 field_names: list[str], missing_value: str = "待核") -> int:
     """从 rows.jsonl 补写本轮尚未落盘的结果（Excel 被占用 / 中途失败后使用）。
 
     V1.6.6：日志里混有两类记录——行数据 ``{"row": ...}`` 与已成功落盘的计数
@@ -897,7 +897,7 @@ def _final_style(ws, header: list[str]) -> None:
 
 
 def _recalc_name_person(old_name: str, template: str, person: str) -> str:
-    """用复核后的乙方值替换文件名里的乙方片段（xxN/未知/OCR错字都覆盖）。
+    """用复核后的乙方值替换文件名里的乙方片段（xxN/待核/OCR错字都覆盖）。
 
     仅当模板含 {乙方}、person 是可信中文姓名（2~5 字）、且能从 old_name 中
     按模板结构定位乙方片段时替换；否则原样返回，绝不误伤自定义模板。
@@ -926,7 +926,7 @@ def _recalc_name_person(old_name: str, template: str, person: str) -> str:
 
 def write_final_excel(directory: str | Path, results: list, records: list,
                       *, sheet_name: str, mode_label: str,
-                      field_names: list[str], missing_value: str = "未知",
+                      field_names: list[str], missing_value: str = "待核",
                       template: str = "") -> Path | None:
     """改名完成后写出/刷新最终纯文字表，返回路径；失败返回 None。
 
@@ -980,7 +980,7 @@ def write_final_excel(directory: str | Path, results: list, records: list,
                         if not new_name or new_name == "（未改名）":
                             continue
                         # V1.7.10 一致性校正：乙方列已有可信中文姓名时，用它以模板
-                        # 重算新文件名的乙方片段——覆盖 xxN/未知 与 OCR 错字。
+                        # 重算新文件名的乙方片段——覆盖 xxN/待核 与 OCR 错字。
                         if person_idx is not None and template:
                             person = get(person_idx)
                             fixed = _recalc_name_person(new_name, template, person)
@@ -1105,7 +1105,7 @@ def _econ_field_value(r, field_name: str, missing_value: str) -> str:
 
 
 def write_economic_review(directory: str | Path, results: list,
-                          *, missing_value: str = "未知") -> Path:
+                          *, missing_value: str = "待核") -> Path:
     """扫描阶段输出经济合同复核表「复核表.xlsx」。
 
     每份 PDF 一行：件号（按编码升序）、识别字段值 + 四字段原图、
@@ -1290,7 +1290,7 @@ def _econ_fname_sort_key(fname: str) -> tuple:
 
 
 def write_economic_summary(directory: str | Path, results: list,
-                           *, records=None, missing_value: str = "未知",
+                           *, records=None, missing_value: str = "待核",
                            use_review: bool = True) -> Path:
     """改名后写最终表「汇总表.xlsx」。
 
@@ -1324,8 +1324,9 @@ def write_economic_summary(directory: str | Path, results: list,
         rv = reviewed.get(original, {})
         code = rv.get("合同编码") or val("中心合同编码")
         # 复核表/旧表里若残留 01-HT-6、11-HT-1 等旧年份或误识别形态，
-        # 导出汇总表时统一归一化为 26-HT-N（人工手改的合法值保持不变）。
-        code = normalize_contract_code(code) or code
+        # 导出汇总表时统一归一化为 26-HT-N；无法归一的乱值回落为「待核」，
+        # 绝不把非标准格式或「未知」原样写进汇总表。
+        code = normalize_contract_code(code) or missing_value
         name = rv.get("合同名称") or val("合同名称")
         party = rv.get("乙方") or val("对方单位")
         # v1.8.4：全程不改名，文件名列用原文件名去掉扩展名（只要主名）

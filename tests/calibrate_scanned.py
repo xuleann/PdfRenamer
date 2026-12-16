@@ -12,7 +12,7 @@
 PASS 判据（硬门禁）：
   4/4 OCR 出文本（doc_status != no_text_layer 且 text_chars >= 20）
   4/4 判为合同（doc_status != not_contract）
-  0 个「垃圾改名」（不是全「未知」占位名、也不是被误判跳过）
+  0 个「垃圾改名」（不是全「待核」占位名、也不是被误判跳过）
 
 字段命中率仅作统计（不做硬门禁）：OCR 默认只读前 2 页 + 末页，
 正文中间页的金额/签订日期通常取不到，属已知限制，由预览表人工补录兜底。
@@ -106,7 +106,7 @@ def main() -> int:
         scan_ocr_timeout=cfg.get("scan_ocr_timeout", 60),
         scan_ocr_lang=cfg.get("scan_ocr_lang", "auto"),
     )
-    renamer = RenameEngine(MODES["contract"]["template"], "未知", 120)
+    renamer = RenameEngine(MODES["contract"]["template"], "待核", 120)
 
     print("=" * 104)
     print(f"V1.1.2 真实合同扫描件正向校准  {datetime.now():%Y-%m-%d %H:%M:%S}")
@@ -129,7 +129,7 @@ def main() -> int:
         is_contract = (r.doc_status != DOC_NOT_CONTRACT)
         new_name = rec.new_name or ""
         good_name = (rec.status != "skipped" and not
-                     all(x in new_name for x in ("未知_未知", "未知_未知_未知")))
+                     all(x in new_name for x in ("待核_待核", "待核_待核_待核")))
 
         n_docs += 1
         n_text += int(has_text)

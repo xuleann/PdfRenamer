@@ -81,7 +81,7 @@ class TestFinalExcel(unittest.TestCase):
         wb = load_workbook(out)
         ws = wb["合同汇总"]
         header = [c.value for c in ws[1]]
-        self.assertEqual(ws.cell(row=2, column=header.index("身份证号") + 1).value, "未知")
+        self.assertEqual(ws.cell(row=2, column=header.index("身份证号") + 1).value, "待核")
         wb.close()
 
 

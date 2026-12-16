@@ -261,7 +261,7 @@ class SummaryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             d = Path(td)
             shutil.copy(r.path, d / "x.pdf") if Path(r.path).exists() else None
-            eng = RenameEngine(MODES[MODE_ECONOMIC]["template"], "未知", 120)
+            eng = RenameEngine(MODES[MODE_ECONOMIC]["template"], "待核", 120)
             recs = eng.plan([r], d)
             self.assertEqual(recs[0].new_name, "26-HT-131 草坪更换工程施工合同.pdf")
 
@@ -322,7 +322,7 @@ class OneClickWorkerTests(unittest.TestCase):
             snap = {
                 "template": MODES[MODE_ECONOMIC]["template"],
                 "backend": "pymupdf", "first_pages": 3, "last_pages": 0,
-                "missing_value": "未知", "max_len": 120,
+                "missing_value": "待核", "max_len": 120,
                 "contract_gate_threshold": 2,
                 "scan_ocr_enabled": True, "scan_ocr_max_pages": 2,
                 "scan_ocr_include_last_page": True, "scan_ocr_dpi": 200,

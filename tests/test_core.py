@@ -138,13 +138,13 @@ class PipelineTests(unittest.TestCase):
         engine = ExtractEngine(mode, mc)
         results = engine.extract_many(files)
         names = [f.name for f in engine.fields]
-        renamer = RenameEngine(mc["template"], "未知", 120)
+        renamer = RenameEngine(mc["template"], "待核", 120)
         records = renamer.plan(results, self.tmp)
         undo = UndoManager(self.tmp / "_plans")
         undo.save_plan(self.tmp, mode, records, self.rid)
         renamer.execute(records)
         undo.save_plan(self.tmp, mode, records, self.rid)
-        w = ExcelWriter(self.tmp, mode, mc["sheet"], mc["label"], names, "未知", strategy)
+        w = ExcelWriter(self.tmp, mode, mc["sheet"], mc["label"], names, "待核", strategy)
         w.prepare()
         for r, rec in zip(results, records):
             w.append_row(w.build_row(r, rec))
@@ -232,7 +232,7 @@ class PipelineTests(unittest.TestCase):
             xm.HEADER_TAIL = old_tail
         # 用新表头再打开 → 触发无损升列
         names = [f["name"] for f in MODES["contract"]["fields"]]
-        w2 = ExcelWriter(self.tmp, "contract", "合同汇总", "合同", names, "未知", "append")
+        w2 = ExcelWriter(self.tmp, "contract", "合同汇总", "合同", names, "待核", "append")
         w2.prepare()
         w2.finish()
         wb = load_workbook(self.tmp / FILE_NAME)

@@ -33,7 +33,7 @@ def make_snap() -> dict:
         "mode": "contract", "mode_cfg": mc,
         "template": mc.get("template", ""),
         "backend": "pymupdf", "first_pages": 3, "last_pages": 0,
-        "missing_value": "未知", "max_len": 120, "strategy": "append",
+        "missing_value": "待核", "max_len": 120, "strategy": "append",
         "output_dir": "", "contract_type_gate": True, "contract_gate_threshold": 2,
         "scan_ocr_enabled": False, "scan_ocr_max_pages": 2,
         "scan_ocr_include_last_page": True, "scan_ocr_dpi": 200,
@@ -87,7 +87,7 @@ class TestScanSurvivesExcelLock(unittest.TestCase):
     def test_recover_after_unlock_writes_rows(self):
         self._run_scan(locked=True)
         n = recover_rows(self.tmp, "contract", MODES["contract"]["sheet"],
-                         MODES["contract"]["label"], ["合同类型", "乙方"], "未知")
+                         MODES["contract"]["label"], ["合同类型", "乙方"], "待核")
         self.assertEqual(n, len(self.files))
         from openpyxl import load_workbook
         from pdfrenamer.excel import FILE_NAME

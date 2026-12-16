@@ -162,7 +162,7 @@ DEFAULT_CONFIG: dict = {
     "backend": "pymupdf",
     "first_pages": 3,
     "last_pages": 0,
-    "missing_value": "未知",
+    "missing_value": "待核",
     "require_preview": True,
     "remember_mode": True,
     "last_mode": "",

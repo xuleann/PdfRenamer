@@ -24,7 +24,7 @@ class TestReviewCode(unittest.TestCase):
         ]
         # a：可疑姓名（超长机构名）；b：缺失；c：可信
         results[0].fields["乙方"] = FieldResult("乙方", "某某有限公司张三", "某某有限公司张三", ST_OK)
-        results[1].fields["乙方"] = FieldResult("乙方", "", "未知", ST_MISSING)
+        results[1].fields["乙方"] = FieldResult("乙方", "", "待核", ST_MISSING)
         results[2].fields["乙方"] = FieldResult("乙方", "张三", "张三", ST_OK)
         for r in results:
             r.doc_status = DOC_OK
@@ -57,7 +57,7 @@ class TestReviewCode(unittest.TestCase):
         r.fields["乙方"] = fr
         assign_review_codes([r])
         self.assertEqual(fr.review_code, "xx1")
-        renamer = RenameEngine("{乙方}_合同.pdf", "未知", 120)
+        renamer = RenameEngine("{乙方}_合同.pdf", "待核", 120)
         recs = renamer.plan([r], Path(tempfile.mkdtemp()))
         self.assertIn("xx1", recs[0].new_name)
 
@@ -177,7 +177,7 @@ class TestSequenceReset(unittest.TestCase):
         cfg["sequence_counter"] = 4
         cfg = _validate(cfg)
         self.assertEqual(cfg["sequence_counter"], 1)
-        ren = RenameEngine("{序号}_x.pdf", "未知", 120, sequence_start=1)
+        ren = RenameEngine("{序号}_x.pdf", "待核", 120, sequence_start=1)
         rs = [ExtractResult(f"{i}.pdf", f"{i}.pdf", "contract") for i in range(3)]
         for r in rs:
             r.doc_status = DOC_OK

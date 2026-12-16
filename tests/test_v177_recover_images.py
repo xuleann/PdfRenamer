@@ -42,7 +42,7 @@ class TestRecoverImages(unittest.TestCase):
         with patch("pdfrenamer.extractor.field_crop.crop_field_images", side_effect=fake_crop), \
              patch("pdfrenamer.extractor.ocr_rapid.find_contract_start_page", return_value=0), \
              patch("pdfrenamer.extractor.ocr_rapid.rapid_available", return_value=False):
-            got = _recover_field_images(self.tmp, row, SIX, "未知")
+            got = _recover_field_images(self.tmp, row, SIX, "待核")
 
         self.assertEqual(set(seen.get("fields", [])), set(SIX),
                          "恢复时应请求全部六字段截图，而不是只截可疑字段")

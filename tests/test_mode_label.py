@@ -66,6 +66,28 @@ class TestModeLabel(unittest.TestCase):
             else:
                 os.environ["APPDATA"] = old_appdata
 
+    def test_missing_value_unknown_upgraded(self):
+        """缺失值占位符旧值「未知」自动升级为「待核」，用户自定义值保留。"""
+        tmp = Path(tempfile.mkdtemp())
+        old_appdata = os.environ.get("APPDATA")
+        os.environ["APPDATA"] = str(tmp)
+        try:
+            from pdfrenamer import config as cfgmod
+            cfg = cfgmod.load_config()
+            cfg["missing_value"] = "未知"
+            cfgmod.save_config(cfg)
+            self.assertEqual(cfgmod.load_config()["missing_value"], "待核")
+            # 自定义占位符不动
+            cfg = cfgmod.load_config()
+            cfg["missing_value"] = "N/A"
+            cfgmod.save_config(cfg)
+            self.assertEqual(cfgmod.load_config()["missing_value"], "N/A")
+        finally:
+            if old_appdata is None:
+                os.environ.pop("APPDATA", None)
+            else:
+                os.environ["APPDATA"] = old_appdata
+
     def test_custom_label_kept(self):
         tmp = Path(tempfile.mkdtemp())
         old_appdata = os.environ.get("APPDATA")

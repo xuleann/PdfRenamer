@@ -24,7 +24,7 @@ class TestRecalcName(unittest.TestCase):
     def test_recalc_xxN_and_wrong_char(self):
         self.assertEqual(_recalc_name_person("劳动合同_2019_01_xx1.pdf", TPL, "石萌萌"),
                          "劳动合同_2019_01_石萌萌.pdf")
-        self.assertEqual(_recalc_name_person("劳动合同_2019_02_未知.pdf", TPL, "韦志勇"),
+        self.assertEqual(_recalc_name_person("劳动合同_2019_02_待核.pdf", TPL, "韦志勇"),
                          "劳动合同_2019_02_韦志勇.pdf")
         # 错字也能修正
         self.assertEqual(_recalc_name_person("劳动合同_2019_04_通律包.pdf", TPL, "许桂艳"),

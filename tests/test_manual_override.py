@@ -85,7 +85,7 @@ class ManualOverrideTests(unittest.TestCase):
         eng = ExtractEngine("contract", MODES["contract"], scan_ocr_enabled=False)
         results = eng.extract_many([self.tmp / "03_扫描件.pdf"])
         self.assertEqual(results[0].doc_status, DOC_NO_TEXT)
-        renamer = RenameEngine(MODES["contract"]["template"], "未知", 120)
+        renamer = RenameEngine(MODES["contract"]["template"], "待核", 120)
         records = renamer.plan(results, self.tmp)
         snap = self.win._snapshot(str(self.tmp))
         self.win.preview_data = (results, records, snap, [], renamer.next_sequence)

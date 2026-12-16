@@ -62,7 +62,7 @@ class MainWindow:
         self.mode_var = tk.StringVar(value=self.mode)
         self.backend_var = tk.StringVar(value=cfg.get("backend", "pymupdf"))
         self.strategy_var = tk.StringVar(value=cfg.get("excel_strategy", "append"))
-        self.missing_var = tk.StringVar(value=cfg.get("missing_value", "未知"))
+        self.missing_var = tk.StringVar(value=cfg.get("missing_value", "待核"))
         self.first_var = tk.StringVar(value=str(cfg.get("first_pages", 3)))
         self.maxlen_var = tk.StringVar(value=str(cfg.get("max_filename_len", 120)))
         self.count_var = tk.StringVar(value="尚未选择文件夹")
@@ -153,7 +153,7 @@ class MainWindow:
             "跳过规则：扫描件、加密件、乱码件、非合同文档不会改名，Excel 标「需人工处理」。\n"
             "扫描件使用 Windows 系统内置离线 OCR 取得文字；缺中文语言包或识别不足时保持原名，"
             "可在预览表双击该行手动补录字段后重新生成文件名。\n\n"
-            "取值优先级：结构化来源 → 正则 → 标签关键词 → 按类型启发式 → 缺失填「未知」。\n"
+            "取值优先级：结构化来源 → 正则 → 标签关键词 → 按类型启发式 → 缺失填「待核」。\n"
             "所有处理均在本地完成，零联网；软件不含大模型 / 云端 API / 推理库。",
             parent=self.root)
 
@@ -497,7 +497,7 @@ class MainWindow:
         self._log(f"已恢复 {MODES[self.mode]['label']} 模式默认命名模板。")
 
     def _validate_template(self):
-        engine = RenameEngine(self.template_var.get(), "未知", 120)
+        engine = RenameEngine(self.template_var.get(), "待核", 120)
         names = [f.get("name", "") for f in self.editor.get_fields()]
         unknown = engine.unknown_placeholders(names)
         if unknown:
@@ -519,7 +519,7 @@ class MainWindow:
         self.cfg.update({
             "last_mode": self.mode, "last_dir": self.dir_var.get().strip(),
             "backend": self.backend_var.get(), "excel_strategy": self.strategy_var.get(),
-            "missing_value": self.missing_var.get().strip() or "未知",
+            "missing_value": self.missing_var.get().strip() or "待核",
             "first_pages": max(1, min(20, int(self.first_var.get() or 3))),
             "max_filename_len": max(20, min(200, int(self.maxlen_var.get() or 120))),
             "last_input_mode": self.input_mode_var.get(),

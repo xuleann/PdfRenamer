@@ -30,7 +30,7 @@ class TestRenameRelocate(unittest.TestCase):
     def test_read_current_filenames(self):
         d = Path(tempfile.mkdtemp())
         from pdfrenamer.excel import ExcelWriter
-        w = ExcelWriter(d, "contract", "合同汇总", "合同", ["乙方"], "未知", "overwrite")
+        w = ExcelWriter(d, "contract", "合同汇总", "合同", ["乙方"], "待核", "overwrite")
         w.prepare()
         w.append_row({"模式": "合同", "原文件名": "原名字.pdf", "新文件名": "原名字.pdf",
                       "乙方（复核）": "张三", "乙方（识别结果）": ""})
@@ -46,7 +46,7 @@ class TestRenameRelocate(unittest.TestCase):
         f = d / "劳动合同_01_张三.pdf"
         f.write_bytes(b"x")
         rec = RenameRecord(str(f), str(f), f.name, f.name, "planned")
-        ren = RenameEngine("{乙方}", "未知", 200)
+        ren = RenameEngine("{乙方}", "待核", 200)
         ren.execute([rec])
         self.assertEqual(rec.status, "unchanged")
 

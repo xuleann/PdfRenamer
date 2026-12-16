@@ -33,7 +33,7 @@ class TestFinalSyncWithReview(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="pdfr_finalsync_"))
 
     def _write_review(self, rows):
-        w = ExcelWriter(self.tmp, "contract", SHEET, "合同", NAMES, "未知", "append")
+        w = ExcelWriter(self.tmp, "contract", SHEET, "合同", NAMES, "待核", "append")
         w.prepare()
         for r in rows:
             w.append_row(r)   # 不嵌图，本测试只关心文字值同步
@@ -61,7 +61,7 @@ class TestFinalSyncWithReview(unittest.TestCase):
         wb.close()
 
         # 第二批：复核表追加 1 行（李四），改名出 final
-        w = ExcelWriter(self.tmp, "contract", SHEET, "合同", NAMES, "未知", "append")
+        w = ExcelWriter(self.tmp, "contract", SHEET, "合同", NAMES, "待核", "append")
         w.prepare()
         w.append_row(make_row("b.pdf", "劳动合同_02_李四.pdf", "李四"))
         w.finish()

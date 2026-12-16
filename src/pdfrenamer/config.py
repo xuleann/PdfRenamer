@@ -112,7 +112,10 @@ def _validate(cfg: dict) -> dict:
     cfg["first_pages"] = max(1, min(20, int(cfg.get("first_pages", 3) or 3)))
     cfg["last_pages"] = max(0, min(10, int(cfg.get("last_pages", 0) or 0)))
     cfg["max_filename_len"] = max(20, min(200, int(cfg.get("max_filename_len", 120) or 120)))
-    cfg["missing_value"] = str(cfg.get("missing_value") or "未知")
+    cfg["missing_value"] = str(cfg.get("missing_value") or "待核")
+    # v1.8.4：缺失值占位符「未知」→「待核」（只替换旧默认值，保留用户自定义值）
+    if cfg["missing_value"] == "未知":
+        cfg["missing_value"] = "待核"
     # V1.1.1 新增：合同类型闸门开关/阈值、输入方式记忆（不覆盖用户显式值）
     if "contract_type_gate" not in cfg:
         cfg["contract_type_gate"] = True
