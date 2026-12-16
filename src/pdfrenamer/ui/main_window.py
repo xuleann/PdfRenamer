@@ -224,17 +224,29 @@ class MainWindow:
         right.grid(row=0, column=1, sticky="nsew")
         right.columnconfigure(0, weight=1)
 
-        tpl = ttk.LabelFrame(right, text=" 2. 重命名规则 ", padding=8)
-        tpl.pack(fill="x", pady=(0, 8))
-        tpl.columnconfigure(0, weight=1)
-        ttk.Label(tpl, text="命名模板（用 {字段名} 作占位符）：").grid(row=0, column=0, sticky="w")
-        ttk.Entry(tpl, textvariable=self.template_var).grid(row=1, column=0, sticky="ew", pady=(4, 2))
-        self.ph_label = ttk.Label(tpl, text="", wraplength=300,
+        self.tpl = ttk.LabelFrame(right, text=" 2. 重命名规则 ", padding=8)
+        self.tpl.pack(fill="x", pady=(0, 8))
+        self.tpl.columnconfigure(0, weight=1)
+        # 经济合同不改名：显示说明，隐藏模板编辑器
+        self._econ_note = ttk.Label(
+            self.tpl,
+            text="经济合同模式不改动 PDF 文件名：\n"
+                 "识别结果只用于填写《汇总表.xlsx》，\n"
+                 "「文件名」列使用原文件名（不含 .pdf）。",
+            style="Muted.TLabel", justify="left", wraplength=300)
+        self._tpl_inner = ttk.Frame(self.tpl)
+        self._tpl_inner.pack(fill="x")
+        self._tpl_inner.columnconfigure(0, weight=1)
+        ttk.Label(self._tpl_inner, text="命名模板（用 {字段名} 作占位符）：").grid(
+            row=0, column=0, sticky="w")
+        ttk.Entry(self._tpl_inner, textvariable=self.template_var).grid(
+            row=1, column=0, sticky="ew", pady=(4, 2))
+        self.ph_label = ttk.Label(self._tpl_inner, text="", wraplength=300,
                                   style="Muted.TLabel", justify="left")
         self.ph_label.grid(row=2, column=0, sticky="w")
-        ttk.Label(tpl, textvariable=self.tpl_warn_var, wraplength=300,
+        ttk.Label(self._tpl_inner, textvariable=self.tpl_warn_var, wraplength=300,
                   foreground=theme.WARN, font=theme.FONT_UI).grid(row=3, column=0, sticky="w")
-        ttk.Button(tpl, text="恢复默认", command=self._reset_template).grid(
+        ttk.Button(self._tpl_inner, text="恢复默认", command=self._reset_template).grid(
             row=4, column=0, sticky="w", pady=(6, 0))
         self.template_var.trace_add("write", lambda *_: self._validate_template())
 
@@ -463,10 +475,19 @@ class MainWindow:
                     self.btn_econ.pack_forget()
                 if self._econ_row.winfo_manager():
                     self._econ_row.pack_forget()
-        # 经济合同不改名：②按钮文案改为「按复核表生成汇总表」
+        # 经济合同不改名：②按钮文案改为「按复核表生成汇总表」，重命名规则区改输出说明
         if getattr(self, "btn_exec", None) is not None:
             self.btn_exec.config(text=("② 按复核表生成汇总表" if self.mode == MODE_ECONOMIC
                                        else "② 按复核表改名"))
+        if getattr(self, "tpl", None) is not None:
+            if self.mode == MODE_ECONOMIC:
+                self.tpl.config(text=" 2. 输出说明 ")
+                self._tpl_inner.pack_forget()
+                self._econ_note.pack(fill="x")
+            else:
+                self.tpl.config(text=" 2. 重命名规则 ")
+                self._econ_note.pack_forget()
+                self._tpl_inner.pack(fill="x")
         self.editor.set_fields(mc.get("fields", []), self.mode)
         self.template_var.set(mc.get("template", ""))
         self._validate_template()
@@ -665,7 +686,8 @@ class MainWindow:
         if not files:
             messagebox.showinfo("没有 PDF", "没有找到可处理的 PDF 文件。", parent=self.root)
             return
-        warn = self.tpl_warn_var.get()
+        # 经济合同不改名，跳过模板检查（模板区已隐藏，警告无意义）
+        warn = self.tpl_warn_var.get() if self.mode != MODE_ECONOMIC else ""
         if warn and not messagebox.askyesno("模板提示", warn + "\n\n仍要继续扫描吗？", parent=self.root):
             return
         try:
